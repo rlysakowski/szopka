@@ -1,4 +1,4 @@
-const CACHE_NAME = 'szopka-v4';
+const CACHE_NAME = 'szopka-v5';
 const ASSETS = [
   './',
   './index.html',
@@ -16,6 +16,7 @@ const ASSETS = [
   './js/data/humor.js',
   './js/views/listsView.js',
   './js/views/backlogView.js',
+  './js/views/experimentViews.js',
   './js/views/historyView.js',
   './js/views/catalogView.js',
   './js/views/reportsView.js',

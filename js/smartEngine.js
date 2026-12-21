@@ -160,17 +160,29 @@ export function parseNaturalProductLine(rawLine, catalog) {
     working = working.slice(0, dm.index).trim();
   }
 
-  // 4. Dopasowanie do katalogu
-  const matches = searchCatalog(working, catalog, 1);
-  const matched = matches[0] || null;
-  const matchScore = matched ? matchCatalogScore(normalizePl(working), matched) : 0;
+  // 4. Dopasowanie do katalogu:
+  // ZASADA: NIGDY nie podmieniamy po cichu nazwy użytkownika na inny produkt (np. "kaszanka" -> "kasza")!
+  // Automatycznie łączymy z bazą TYLKO przy dokładnym trafieniu nazwy (z ignorowaniem polskich znaków)
+  // lub dokładnym trafieniu aliasu (np. literówka "jakblka" -> "Jabłka", "losos" -> "Łosoś").
+  const workingNorm = normalizePl(working);
+  let exactMatch = null;
+  if (workingNorm && !normalizePl(original).startsWith('prezent')) {
+    exactMatch = (catalog || []).find(c => {
+      if (c.deletedAt) return false;
+      if (normalizePl(c.name) === workingNorm) return true;
+      return (c.aliases || []).some(a => normalizePl(a) === workingNorm);
+    }) || null;
+  }
 
-  // Zabezpieczenie: "prezent dla Laury" nie powinien na siłę dopasować się do "Herbata"
-  const isStrongMatch = matched && matchScore >= 64 && !normalizePl(original).startsWith('prezent');
+  const isStrongMatch = Boolean(exactMatch);
+  const matched = exactMatch;
 
   let finalName = isStrongMatch ? matched.name : (working.charAt(0).toUpperCase() + working.slice(1));
   let finalCategory = isStrongMatch ? matched.category : guessCategoryFromText(original);
-  let isOneOff = normalizePl(original).startsWith('prezent') || normalizePl(original).includes('oplatek');
+  let isOneOff = finalCategory === 'one_off' || normalizePl(original).startsWith('prezent') || normalizePl(original).includes('oplatek');
+  if (normalizePl(original).startsWith('prezent')) {
+    finalCategory = 'one_off';
+  }
 
   return {
     raw: original,
@@ -187,16 +199,48 @@ export function parseNaturalProductLine(rawLine, catalog) {
 
 export function guessCategoryFromText(text) {
   const n = normalizePl(text);
-  if (/prezent|oplatek|papier do pakowania|wstazk|swieczk|choink/.test(n)) return 'gifts';
+  if (/prezent|jednorazow/.test(n)) return 'one_off';
+  if (/oplatek|papier do pakowania|wstazk|swieczk|choink/.test(n)) return 'gifts';
   if (/zmywark|domestos|toalet|szampon|mydl|pasta do zeb|papier toalet|proszek|plyn do|krem|dezodorant|rossmann/.test(n)) return 'cleaning';
   if (/wino|prosecco|piwo|sok|woda|cola|tonik|szampan/.test(n)) return 'drinks';
   if (/jablk|jakblk|mandarynk|ziemniak|kapust|grzyb|pomidor(?!.*pusz)|ogor|banan|cebul|marchew|cytryn|salat|warzyw|owoc/.test(n)) return 'produce';
   if (/chleb|bulk|bagietk|tost|tortill|drozd/.test(n)) return 'bakery';
   if (/mlek|jajk|masl|ser|twarog|jogurt|smietan|mozzarell|kefir/.test(n)) return 'dairy';
-  if (/losos|kurczak|kura|szynk|kielbas|mies|boczek|sledz|ryb|indyk|wedlin|parowk/.test(n)) return 'meat_fish';
+  if (/losos|kurczak|kura|szynk|kielbas|kaszank|mies|boczek|sledz|ryb|indyk|wedlin|parowk|makrel/.test(n)) return 'meat_fish';
   if (/uszk|pierog|mrozon|lody|frytk|pizz/.test(n)) return 'frozen';
   if (/czekolad|ciastk|chips|baton|piernik|cukierk|slodycz/.test(n)) return 'snacks';
   return 'pantry';
+}
+
+// Sprawdza, gdzie dany produkt już aktualnie się znajduje (do inteligentnych podpowiedzi w liście!)
+export function getItemLocationStatus(catalogId, name, currentListId, state) {
+  const norm = normalizePl(name);
+  const same = (it) => {
+    if (catalogId && it.catalogId && it.catalogId === catalogId) return true;
+    const inorm = normalizePl(it.name);
+    return Boolean(norm && inorm && inorm === norm);
+  };
+
+  if (currentListId) {
+    const curList = (state.lists || []).find(l => l.id === currentListId && !l.deletedAt);
+    if (curList) {
+      const hit = (curList.items || []).find(i => !i.deletedAt && !i.bought && same(i));
+      if (hit) return { status: 'on_this_list', item: hit };
+    }
+  }
+
+  const blHit = (state.backlog || []).find(i => !i.deletedAt && same(i));
+  if (blHit) return { status: 'in_backlog', item: blHit };
+
+  for (const l of (state.lists || [])) {
+    if (l.deletedAt || l.status !== 'active' || l.id === currentListId) continue;
+    const hit = (l.items || []).find(i => !i.deletedAt && !i.bought && same(i));
+    if (hit) {
+      const st = (state.stores || []).find(s => s.id === l.storeId);
+      return { status: 'on_other_list', list: l, store: st, item: hit };
+    }
+  }
+  return null;
 }
 
 // ============================================================================
@@ -365,8 +409,9 @@ export function getSmartSuggestions(state, limit = 8) {
 
   const suggestions = [];
 
-  // 1. Produkty, którym zbliża się cykl zużycia (z historii)
+  // 1. Produkty, którym zbliża się cykl zużycia (z historii — pomijamy jednorazowe!)
   for (const rec of map.values()) {
+    if (rec.category === 'one_off') continue;
     if (activeKeys.has(rec.key) || (rec.catalogId && activeKeys.has(rec.catalogId))) continue;
     let score = 0;
     let reason = '';

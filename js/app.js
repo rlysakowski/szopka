@@ -9,6 +9,7 @@ import { renderHistoryView } from './views/historyView.js';
 import { renderCatalogView } from './views/catalogView.js';
 import { renderReportsView, openSettingsModal } from './views/reportsView.js';
 import { renderGuestView } from './views/guestView.js';
+import { renderPickForStoreView, renderBrushPlannerView } from './views/experimentViews.js';
 
 class SzopkaApp {
   constructor() {
@@ -19,7 +20,9 @@ class SzopkaApp {
 
     this.uiState = {
       lists: { openListId: null, boughtCollapsed: false },
-      backlog: { filter: 'all', draftText: '', draftQty: '', planMode: false, planner: null },
+      backlog: { filter: 'all', draftText: '', draftQty: '', draftPriority: 'none', openPrioItemId: null, planMode: false, planner: null },
+      expPick: { targetListId: null, storeId: null, plannedDate: '', assignedTo: store.prefs.activeMemberId || 'robert', selectedIds: new Set() },
+      expBrush: { activeStoreId: null, paintMap: {}, tripTitle: '', plannedDate: '', assignedTo: store.prefs.activeMemberId || 'robert', showTripOpts: false },
       history: { storeFilter: 'all', expandedId: null },
       catalog: { subTab: 'products', category: 'all', query: '' }
     };
@@ -141,6 +144,8 @@ class SzopkaApp {
 
     if (this.currentTab === 'lists') renderListsView(this.viewEl, this);
     else if (this.currentTab === 'backlog') renderBacklogView(this.viewEl, this);
+    else if (this.currentTab === 'exp_pick') renderPickForStoreView(this.viewEl, this);
+    else if (this.currentTab === 'exp_brush') renderBrushPlannerView(this.viewEl, this);
     else if (this.currentTab === 'history') renderHistoryView(this.viewEl, this);
     else if (this.currentTab === 'catalog') renderCatalogView(this.viewEl, this);
     else if (this.currentTab === 'reports') renderReportsView(this.viewEl, this);

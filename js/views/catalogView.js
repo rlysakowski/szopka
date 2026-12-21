@@ -53,18 +53,30 @@ export function renderCatalogView(container, app) {
     return;
   }
 
-  // Podzakładka: Produkty wg kategorii
+  // Podzakładka: Produkty wg kategorii (+ sekcja „🆕 Ostatnio dodane”)
   const qNorm = normalizePl(ui.query || '');
   const learningMap = computeProductLearningMap(store.state);
+  const recentlyAddedCount = catalog.filter(c => c.recentlyAdded).length;
 
-  const filtered = catalog.filter(c => {
-    if (ui.category !== 'all' && c.category !== ui.category) return false;
-    if (qNorm) {
-      const hay = normalizePl(c.name + ' ' + (c.aliases || []).join(' '));
-      return hay.includes(qNorm);
-    }
-    return true;
-  }).sort((a, b) => a.name.localeCompare(b.name, 'pl'));
+  const filterCatalog = (queryStr) => {
+    const nq = normalizePl(queryStr || '');
+    return catalog.filter(c => {
+      if (ui.category === 'recent') {
+        if (!c.recentlyAdded) return false;
+      } else if (ui.category !== 'all' && c.category !== ui.category) {
+        return false;
+      }
+      if (nq) {
+        const hay = normalizePl(c.name + ' ' + (c.aliases || []).join(' '));
+        return hay.includes(nq);
+      }
+      return true;
+    }).sort((a, b) => ui.category === 'recent'
+      ? (b.createdAt || 0) - (a.createdAt || 0)
+      : a.name.localeCompare(b.name, 'pl'));
+  };
+
+  const filtered = filterCatalog(ui.query);
 
   container.innerHTML = `
     ${header}
@@ -74,13 +86,19 @@ export function renderCatalogView(container, app) {
     </div>
 
     <div class="quick-add-row" style="margin-bottom:10px">
-      <input class="input" id="catSearchInput" placeholder="Szukaj w bazie produktów..." value="${esc(ui.query || '')}" />
+      <div style="position:relative;flex:1">
+        <input class="input" id="catSearchInput" style="padding-right:34px" placeholder="Szukaj w bazie produktów..." value="${esc(ui.query || '')}" />
+        <button type="button" id="catClearSearchBtn" style="position:absolute;right:8px;top:50%;transform:translateY(-50%);border:none;background:transparent;color:var(--text-dim);font-size:1rem;cursor:pointer;padding:4px;${ui.query ? '' : 'display:none'}" title="Wyczyść">✕</button>
+      </div>
       <button class="btn btn-primary" id="addCatalogProdBtn" style="flex-shrink:0">+ Nowy</button>
     </div>
 
     <div class="pills-scroll" style="margin-bottom:12px">
+      ${recentlyAddedCount > 0 ? `
+        <button class="pill pill-sm ${ui.category === 'recent' ? 'active' : ''}" data-cat-filter="recent">🆕 Ostatnio dodane (${recentlyAddedCount})</button>
+      ` : ''}
       <button class="pill pill-sm ${ui.category === 'all' ? 'active' : ''}" data-cat-filter="all">Wszystkie (${catalog.length})</button>
-      ${CATEGORIES.map(c => {
+      ${CATEGORIES.filter(c => c.id !== 'one_off').map(c => {
         const cnt = catalog.filter(x => x.category === c.id).length;
         return `<button class="pill pill-sm ${ui.category === c.id ? 'active' : ''}" data-cat-filter="${esc(c.id)}">${c.emoji} ${esc(c.name)} (${cnt})</button>`;
       }).join('')}
@@ -92,16 +110,20 @@ export function renderCatalogView(container, app) {
   `;
 
   const searchEl = container.querySelector('#catSearchInput');
+  const clearBtn = container.querySelector('#catClearSearchBtn');
   const listBox = container.querySelector('#catalogListContainer');
-  searchEl.addEventListener('input', () => {
+
+  const updateLiveSearch = () => {
     ui.query = searchEl.value;
-    const nq = normalizePl(ui.query);
-    const nextFiltered = catalog.filter(c => {
-      if (ui.category !== 'all' && c.category !== ui.category) return false;
-      if (nq) return normalizePl(c.name + ' ' + (c.aliases || []).join(' ')).includes(nq);
-      return true;
-    }).sort((a, b) => a.name.localeCompare(b.name, 'pl'));
-    listBox.innerHTML = renderCatalogListHtml(nextFiltered, learningMap);
+    clearBtn.style.display = ui.query ? '' : 'none';
+    listBox.innerHTML = renderCatalogListHtml(filterCatalog(ui.query), learningMap);
+  };
+
+  searchEl.addEventListener('input', updateLiveSearch);
+  clearBtn.addEventListener('click', () => {
+    searchEl.value = '';
+    updateLiveSearch();
+    searchEl.focus();
   });
 
   container.onclick = (e) => {
@@ -114,7 +136,15 @@ export function renderCatalogView(container, app) {
     if (cf) { ui.category = cf.dataset.catFilter; renderCatalogView(container, app); return; }
 
     if (e.target.closest('#addCatalogProdBtn')) {
-      openCatalogItemModal(app, null);
+      openCatalogItemModal(app, null, ui.query || '');
+      return;
+    }
+
+    const revBtn = e.target.closest('[data-cat-review]');
+    if (revBtn) {
+      e.stopPropagation();
+      store.markCatalogItemReviewed(revBtn.dataset.catReview);
+      app.toast('✅ Zatwierdzono w bazie');
       return;
     }
 
@@ -128,7 +158,7 @@ export function renderCatalogView(container, app) {
         name: item.name,
         category: item.category,
         qty: item.defaultUnit || '',
-        suggestedStoreId: item.defaultStoreId || null
+        suggestedStoreId: null
       });
       sound.playAdd();
       app.toast(`📝 Dodano „${item.name}” do „Do kupienia”!`);
@@ -150,7 +180,6 @@ function renderCatalogListHtml(items, learningMap) {
   return items.map(c => {
     const cat = getCategoryById(c.category);
     const learned = learningMap.get(c.id);
-    const st = store.getStore(learned?.lastStoreId || learned?.learnedStoreId || c.defaultStoreId);
     const presetsPreview = Array.isArray(c.unitPresets) && c.unitPresets.length
       ? c.unitPresets.slice(0, 3).join(', ')
       : '';
@@ -160,15 +189,16 @@ function renderCatalogListHtml(items, learningMap) {
           <div class="item-top">
             <span>${cat.emoji}</span>
             <span class="item-name">${esc(c.name)}</span>
+            ${c.recentlyAdded ? `<span class="moved-tag">🆕 Nowy</span>` : ''}
           </div>
           <div class="item-meta">
             ${c.defaultUnit ? `<span class="qty-tag">${esc(c.defaultUnit)}</span>` : ''}
-            ${st ? `<span class="store-tag">${st.emoji} ${esc(st.name)}</span>` : ''}
             ${presetsPreview ? `<span class="xs dim">${esc(presetsPreview)}…</span>` : ''}
             ${learned && learned.count > 0 ? `<span class="xs dim">• kupione ${learned.count}×</span>` : ''}
           </div>
         </div>
         <div class="item-actions">
+          ${c.recentlyAdded ? `<button class="btn btn-emerald btn-xs" data-cat-review="${esc(c.id)}" title="Zatwierdź">✓</button>` : ''}
           <button class="btn btn-secondary btn-xs" data-cat-to-bl="${esc(c.id)}" title="Dodaj do listy Do kupienia">+ Do kupienia</button>
         </div>
       </div>
@@ -176,10 +206,11 @@ function renderCatalogListHtml(items, learningMap) {
   }).join('');
 }
 
-function openCatalogItemModal(app, item) {
+function openCatalogItemModal(app, item, prefillName = '') {
   const stores = store.getActiveStores();
   const isEdit = Boolean(item);
   const currentPresetsStr = Array.isArray(item?.unitPresets) ? item.unitPresets.join(', ') : '';
+  const initialName = isEdit ? item.name : (prefillName ? prefillName.trim() : '');
 
   const html = `
     <div class="modal-head">
@@ -191,12 +222,12 @@ function openCatalogItemModal(app, item) {
     </div>
     <div class="field">
       <label class="field-label">Nazwa produktu</label>
-      <input class="input" id="ciName" placeholder="np. Makrela, Grzyby suszone" value="${esc(item?.name || '')}" />
+      <input class="input" id="ciName" placeholder="np. Makrela, Grzyby suszone" value="${esc(initialName)}" />
     </div>
     <div class="field">
       <label class="field-label">Kategoria</label>
       <select class="select" id="ciCat">
-        ${CATEGORIES.map(c => `<option value="${esc(c.id)}" ${(item?.category || 'pantry') === c.id ? 'selected' : ''}>${c.emoji} ${esc(c.name)}</option>`).join('')}
+        ${CATEGORIES.filter(c => c.id !== 'one_off').map(c => `<option value="${esc(c.id)}" ${(item?.category || 'pantry') === c.id ? 'selected' : ''}>${c.emoji} ${esc(c.name)}</option>`).join('')}
       </select>
     </div>
     <div class="field">
@@ -215,9 +246,9 @@ function openCatalogItemModal(app, item) {
       <input class="input" id="ciPresets" placeholder="np. 10 szt., 20 szt., 30 szt. lub 50 g, 125 g, 10 dag" value="${esc(currentPresetsStr)}" />
     </div>
     <div class="field">
-      <label class="field-label">Przypisany sklep (opcjonalnie — inaczej nauczy się z zakupów)</label>
+      <label class="field-label">Przypisany sklep (opcjonalnie — np. dla wyjątków)</label>
       <select class="select" id="ciStore">
-        <option value="">Brak (nauczy się z ostatnich zakupów)</option>
+        <option value="">Brak</option>
         ${stores.map(s => `<option value="${esc(s.id)}" ${item?.defaultStoreId === s.id ? 'selected' : ''}>${s.emoji} ${esc(s.name)}</option>`).join('')}
       </select>
     </div>
@@ -252,8 +283,11 @@ function openCatalogItemModal(app, item) {
         category: sheet.querySelector('#ciCat').value,
         defaultUnit: unitIn.value.trim(),
         unitPresets: parsedPresets.length ? parsedPresets : null,
-        defaultStoreId: sheet.querySelector('#ciStore').value || null
+        defaultStoreId: sheet.querySelector('#ciStore').value || null,
+        recentlyAdded: false
       });
+      // Punkt 6: automatycznie wyczyść pole wyszukiwania po dodaniu produktu!
+      app.uiState.catalog.query = '';
       app.closeModal();
       app.toast('✅ Zapisano w bazie produktów');
     });

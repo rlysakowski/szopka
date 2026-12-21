@@ -17,6 +17,7 @@ import {
   getSmartSuggestions,
   predictBestStoreId,
   computeProductLearningMap,
+  getItemLocationStatus,
   normalizePl
 } from '../smartEngine.js';
 import {
@@ -85,10 +86,13 @@ export function renderBacklogView(container, app) {
 
     <!-- Pasek głównych akcji -->
     <div class="btn-row" style="margin-bottom:12px">
-      <button class="btn btn-emerald" data-action="enter-plan-mode" ${allItems.length === 0 ? 'disabled' : ''}>
-        🗓️ Zaplanuj na sklepy (${allItems.length})
+      <button class="btn btn-emerald btn-sm" data-action="goto-exp-pick" ${allItems.length === 0 ? 'disabled' : ''}>
+        🎯 *Dobierz
       </button>
-      <button class="btn btn-secondary" data-action="open-messenger-import" style="flex:0 0 auto">
+      <button class="btn btn-secondary btn-sm" data-action="goto-exp-brush" ${allItems.length === 0 ? 'disabled' : ''}>
+        🖌️ *Pędzel
+      </button>
+      <button class="btn btn-secondary btn-sm" data-action="open-messenger-import" style="flex:0 0 auto">
         📋 Z Messengera
       </button>
     </div>
@@ -178,7 +182,7 @@ export function renderBacklogView(container, app) {
                       : `<button type="button" class="qty-tag" data-quick-qty-bl="${esc(item.id)}">+ ilość</button>`)
                 }
                 ${renderPriorityBadge(item.priority, `data-toggle-prio-picker="${esc(item.id)}"`, true)}
-                ${predStore ? `<span class="store-tag">${predStore.emoji} ${esc(predStore.name)}</span>` : ''}
+                ${item.isOneOff ? `<span class="store-tag">🏷️ Jednorazowy</span>` : ''}
                 ${item.returnedFromStoreId ? `<span class="moved-tag">↩️ Z poprzednich zakupów</span>` : ''}
               </div>
             </div>
@@ -214,37 +218,66 @@ export function renderBacklogView(container, app) {
       return;
     }
     const hits = searchCatalog(val, store.getActiveCatalog(), 5);
-    if (!hits.length) {
-      acBox.style.display = 'none';
-      acBox.innerHTML = '';
-      return;
-    }
-    acBox.style.display = 'flex';
-    acBox.innerHTML = hits.map(c => {
-      const cat = getCategoryById(c.category);
-      const st = c.defaultStoreId ? store.getStore(c.defaultStoreId) : null;
-      return `
-        <button type="button" class="autocomplete-item" data-pick-cat="${esc(c.id)}">
-          <span><strong>${cat.emoji} ${esc(c.name)}</strong> ${c.defaultUnit ? `<span class="dim small">(${esc(c.defaultUnit)})</span>` : ''}</span>
-          <span class="xs muted">${st ? `${st.emoji} ${esc(st.name)}` : 'Dodaj'}</span>
-        </button>
+    const valNorm = normalizePl(val);
+    const hasExact = hits.some(c => normalizePl(c.name) === valNorm);
+
+    let rowsHtml = '';
+    if (!hasExact) {
+      rowsHtml += `
+        <div style="display:flex;gap:6px">
+          <button type="button" class="autocomplete-item" style="flex:1;background:var(--accent-soft);border:1px solid var(--border-strong)" data-bl-add-new="base">
+            <span>✨ <strong>Dodaj nowy: „${esc(val)}”</strong></span>
+            <span class="xs" style="color:var(--accent-strong);font-weight:800">+ Do kupienia</span>
+          </button>
+          <button type="button" class="autocomplete-item" style="flex:0 0 auto" data-bl-add-new="oneoff" title="Dodaj jako jednorazowy (bez zapisu do stałej Bazy)">
+            <span>🏷️ Jednoraz.</span>
+          </button>
+        </div>
       `;
-    }).join('');
+    }
+
+    if (hits.length) {
+      if (!hasExact) rowsHtml += `<div class="xs dim" style="padding:3px 4px 1px;font-weight:700">Podobne w bazie:</div>`;
+      rowsHtml += hits.map(c => {
+        const cat = getCategoryById(c.category);
+        const loc = getItemLocationStatus(c.id, c.name, null, store.state);
+        const rightBadge = loc?.status === 'in_backlog'
+          ? `<span class="xs" style="color:var(--emerald);font-weight:800">✓ Już w „Do kupienia”</span>`
+          : loc?.status === 'on_other_list'
+            ? `<span class="xs muted">🛒 W: ${esc(loc.store?.name || loc.list.title)}</span>`
+            : `<span class="xs muted">+ Dodaj</span>`;
+        return `
+          <button type="button" class="autocomplete-item" data-pick-cat="${esc(c.id)}">
+            <span><strong>${cat.emoji} ${esc(c.name)}</strong> ${c.defaultUnit ? `<span class="dim small">(${esc(c.defaultUnit)})</span>` : ''}</span>
+            ${rightBadge}
+          </button>
+        `;
+      }).join('');
+    }
+
+    if (!rowsHtml) { acBox.style.display = 'none'; acBox.innerHTML = ''; return; }
+    acBox.style.display = 'flex';
+    acBox.innerHTML = rowsHtml;
   };
 
   input.addEventListener('input', refreshAutocomplete);
   input.addEventListener('keydown', (e) => {
     if (e.key === 'Enter') {
       e.preventDefault();
-      handleQuickAdd(app, input.value, ui.draftQty, draftPriority);
+      handleQuickAdd(app, input.value, ui.draftQty, draftPriority, false);
     }
   });
 
   container.querySelector('#blQuickAddBtn').addEventListener('click', () => {
-    handleQuickAdd(app, input.value, ui.draftQty, draftPriority);
+    handleQuickAdd(app, input.value, ui.draftQty, draftPriority, false);
   });
 
   acBox.addEventListener('click', (e) => {
+    const newBtn = e.target.closest('[data-bl-add-new]');
+    if (newBtn) {
+      handleQuickAdd(app, input.value, ui.draftQty, draftPriority, newBtn.dataset.blAddNew === 'oneoff');
+      return;
+    }
     const btn = e.target.closest('[data-pick-cat]');
     if (!btn) return;
     const catItem = store.getCatalogItem(btn.dataset.pickCat);
@@ -256,7 +289,7 @@ export function renderBacklogView(container, app) {
       category: catItem.category,
       qty: chosenQty,
       note: '',
-      suggestedStoreId: catItem.defaultStoreId || null,
+      suggestedStoreId: null,
       priority: draftPriority,
       isOneOff: false,
       saveToCatalog: false
@@ -364,6 +397,16 @@ export function renderBacklogView(container, app) {
       return;
     }
 
+    if (e.target.closest('[data-action="goto-exp-pick"]')) {
+      app.navigate('exp_pick');
+      return;
+    }
+
+    if (e.target.closest('[data-action="goto-exp-brush"]')) {
+      app.navigate('exp_brush');
+      return;
+    }
+
     if (e.target.closest('[data-action="enter-plan-mode"]')) {
       initPlannerDraft(app);
       ui.planMode = true;
@@ -378,22 +421,23 @@ export function renderBacklogView(container, app) {
   };
 }
 
-function handleQuickAdd(app, rawText, fallbackQty = '', priority = 'none') {
+function handleQuickAdd(app, rawText, fallbackQty = '', priority = 'none', forceOneOff = false) {
   const txt = String(rawText || '').trim();
   if (!txt) return;
   const parsed = store.parseLine(txt);
   if (!parsed) return;
+  const isOneOff = forceOneOff || parsed.isOneOff || parsed.category === 'one_off';
   const qty = parsed.qty || fallbackQty || (parsed.matchedCatalog?.defaultUnit || '');
   commitAddToBacklogWithGuard(app, {
     name: parsed.name,
-    catalogId: parsed.catalogId,
-    category: parsed.category,
+    catalogId: forceOneOff ? null : parsed.catalogId,
+    category: forceOneOff ? 'one_off' : parsed.category,
     qty,
     note: parsed.note,
-    suggestedStoreId: parsed.suggestedStoreId,
+    suggestedStoreId: null,
     priority,
-    isOneOff: parsed.isOneOff,
-    saveToCatalog: !parsed.catalogId && !parsed.isOneOff
+    isOneOff,
+    saveToCatalog: !parsed.catalogId && !isOneOff
   });
 }
 

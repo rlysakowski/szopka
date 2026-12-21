@@ -16,7 +16,7 @@ import {
   getTimeGreeting,
   pickRandom
 } from '../data/humor.js';
-import { searchCatalog, findDuplicates } from '../smartEngine.js';
+import { searchCatalog, findDuplicates, getItemLocationStatus, normalizePl } from '../smartEngine.js';
 import {
   esc,
   renderAuthorBadge,
@@ -266,7 +266,10 @@ function renderSingleStoreList(container, app, list) {
     `;
   };
 
-  // Grupowanie niekupionych wg kategorii (alejek)
+  // Grupowanie niekupionych: na samej górze „🆕 Dopisane na szybko”, a poniżej wg kategorii (alejek)
+  const quickAddedUnbought = unbought.filter(i => i.quickAdded);
+  const regularUnbought = unbought.filter(i => !i.quickAdded);
+
   let unboughtHtml = '';
   if (unbought.length === 0 && total > 0) {
     unboughtHtml = `
@@ -281,31 +284,44 @@ function renderSingleStoreList(container, app, list) {
       <div class="empty-state">
         <div class="empty-ico">${st ? st.emoji : '🛒'}</div>
         <h3>Lista jest pusta</h3>
-        <p class="muted small" style="margin-top:4px">Dodaj produkty powyżej albo przerzuć coś z „Do kupienia”.</p>
+        <p class="muted small" style="margin-top:4px">Dopisz coś powyżej albo kliknij „🎯 *Dobierz”, aby wybrać rzeczy z „Do kupienia”.</p>
       </div>
     `;
-  } else if (groupByCat) {
-    const groups = new Map();
-    unbought.forEach(it => {
-      const cid = it.category || 'pantry';
-      if (!groups.has(cid)) groups.set(cid, []);
-      groups.get(cid).push(it);
-    });
-    const orderedCats = CATEGORIES.filter(c => groups.has(c.id));
-    unboughtHtml = orderedCats.map(c => `
-      <div class="section-head" style="margin-top:12px">
-        <span class="section-title">${c.emoji} ${esc(c.name)} (${groups.get(c.id).length})</span>
-      </div>
-      ${groups.get(c.id).map(renderItemRow).join('')}
-    `).join('');
   } else {
-    unboughtHtml = unbought.map(renderItemRow).join('');
+    if (quickAddedUnbought.length > 0) {
+      unboughtHtml += `
+        <div class="section-head" style="margin-top:10px">
+          <span class="section-title" style="color:var(--accent-strong)">🆕 Dopisane na szybko (${quickAddedUnbought.length})</span>
+        </div>
+        ${quickAddedUnbought.map(renderItemRow).join('')}
+      `;
+    }
+    if (groupByCat && regularUnbought.length > 0) {
+      const groups = new Map();
+      regularUnbought.forEach(it => {
+        const cid = it.category || 'pantry';
+        if (!groups.has(cid)) groups.set(cid, []);
+        groups.get(cid).push(it);
+      });
+      const orderedCats = CATEGORIES.filter(c => groups.has(c.id));
+      unboughtHtml += orderedCats.map(c => `
+        <div class="section-head" style="margin-top:12px">
+          <span class="section-title">${c.emoji} ${esc(c.name)} (${groups.get(c.id).length})</span>
+        </div>
+        ${groups.get(c.id).map(renderItemRow).join('')}
+      `).join('');
+    } else if (regularUnbought.length > 0) {
+      unboughtHtml += regularUnbought.map(renderItemRow).join('');
+    }
   }
 
   container.innerHTML = `
     <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:10px">
       <button class="btn btn-secondary btn-sm" id="backToListsBtn">← Listy</button>
       <div style="display:flex;gap:6px">
+        <button class="btn btn-secondary btn-xs" id="pickFromBacklogBtn" title="Dobierz produkty z Do kupienia">
+          🎯 *Dobierz
+        </button>
         <button class="btn btn-ghost btn-xs" id="toggleWakeBtn" title="Ekran nie gaśnie w sklepie">
           ${store.prefs.keepScreenAwake ? '☀️ Ekran ON' : '🌙 Ekran Auto'}
         </button>
@@ -334,10 +350,10 @@ function renderSingleStoreList(container, app, list) {
       </div>
     </div>
 
-    <!-- Szybkie dodawanie bezpośrednio do tej listy -->
+    <!-- Szybkie dodawanie bezpośrednio do tej listy (również NOWE produkty przy straganie!) -->
     <div class="quick-add-box">
       <div class="quick-add-row">
-        <input class="input" id="liQuickInput" placeholder="Dopisujesz coś tutaj? np. „śmietana 18%”..." autocomplete="off" />
+        <input class="input" id="liQuickInput" placeholder="Dopisz np. „kaszanka 0,5 kg” lub „chrzan”..." autocomplete="off" />
         <button class="btn btn-primary" id="liQuickAddBtn" style="flex-shrink:0;padding:11px 14px">+ Dodaj</button>
       </div>
       <div id="liAutocomplete" class="autocomplete-list" style="display:none"></div>
@@ -373,64 +389,170 @@ function renderSingleStoreList(container, app, list) {
     ` : ''}
   `;
 
-  // Autocomplete w trybie sklepowym
+  // Inteligentny autocomplete w trybie sklepowym:
+  // - pokazuje „✨ Dodaj nowy” na samej górze (ZERO podmiany kaszanki na kaszę!)
+  // - przy produktach z bazy od razu pokazuje „✓ Już na tej liście” albo „📝 W Do kupienia -> przenieś”
   const input = container.querySelector('#liQuickInput');
   const acBox = container.querySelector('#liAutocomplete');
+
+  const clearLiInput = () => {
+    input.value = '';
+    acBox.style.display = 'none';
+    acBox.innerHTML = '';
+  };
+
   input.addEventListener('input', () => {
     const val = input.value.trim();
     if (val.length < 2) { acBox.style.display = 'none'; acBox.innerHTML = ''; return; }
     const hits = searchCatalog(val, store.getActiveCatalog(), 5);
-    if (!hits.length) { acBox.style.display = 'none'; acBox.innerHTML = ''; return; }
-    acBox.style.display = 'flex';
-    acBox.innerHTML = hits.map(c => {
-      const cat = getCategoryById(c.category);
-      return `
-        <button type="button" class="autocomplete-item" data-li-pick-cat="${esc(c.id)}">
-          <span><strong>${cat.emoji} ${esc(c.name)}</strong> ${c.defaultUnit ? `<span class="dim small">(${esc(c.defaultUnit)})</span>` : ''}</span>
-          <span class="xs muted">+ Dodaj</span>
-        </button>
+    const valNorm = normalizePl(val);
+    const hasExactCatalog = hits.some(c => normalizePl(c.name) === valNorm);
+
+    let rowsHtml = '';
+    if (!hasExactCatalog) {
+      rowsHtml += `
+        <div style="display:flex;gap:6px">
+          <button type="button" class="autocomplete-item" style="flex:1;background:var(--accent-soft);border:1px solid var(--border-strong)" data-li-add-new="base">
+            <span>✨ <strong>Dodaj nowy: „${esc(val)}”</strong></span>
+            <span class="xs" style="color:var(--accent-strong);font-weight:800">+ Lista i Baza</span>
+          </button>
+          <button type="button" class="autocomplete-item" style="flex:0 0 auto" data-li-add-new="oneoff" title="Dodaj jako jednorazowy (bez zapisu do stałej Bazy)">
+            <span>🏷️ Jednoraz.</span>
+          </button>
+        </div>
       `;
-    }).join('');
+    }
+
+    if (hits.length) {
+      if (!hasExactCatalog) {
+        rowsHtml += `<div class="xs dim" style="padding:3px 4px 1px;font-weight:700">Podobne w bazie:</div>`;
+      }
+      rowsHtml += hits.map(c => {
+        const cat = getCategoryById(c.category);
+        const loc = getItemLocationStatus(c.id, c.name, list.id, store.state);
+        let rightBadge = `<span class="xs muted">+ Dodaj</span>`;
+        let actionAttr = `data-li-pick-cat="${esc(c.id)}"`;
+        let extraStyle = '';
+        if (loc?.status === 'on_this_list') {
+          rightBadge = `<span class="xs" style="color:var(--emerald);font-weight:800">✓ Już na tej liście</span>`;
+          actionAttr = `data-li-existing-here="${esc(loc.item.id)}"`;
+          extraStyle = 'border:1px solid var(--emerald);background:var(--emerald-soft)';
+        } else if (loc?.status === 'in_backlog') {
+          rightBadge = `<span class="xs" style="color:var(--accent-strong);font-weight:800">📝 Z „Do kupienia” → tu</span>`;
+          actionAttr = `data-li-pull-backlog="${esc(loc.item.id)}"`;
+        } else if (loc?.status === 'on_other_list') {
+          rightBadge = `<span class="xs muted">🛒 Już w: ${esc(loc.store?.name || loc.list.title)}</span>`;
+        }
+        return `
+          <button type="button" class="autocomplete-item" style="${extraStyle}" ${actionAttr}>
+            <span><strong>${cat.emoji} ${esc(c.name)}</strong> ${c.defaultUnit ? `<span class="dim small">(${esc(c.defaultUnit)})</span>` : ''}</span>
+            ${rightBadge}
+          </button>
+        `;
+      }).join('');
+    }
+
+    if (!rowsHtml) { acBox.style.display = 'none'; acBox.innerHTML = ''; return; }
+    acBox.style.display = 'flex';
+    acBox.innerHTML = rowsHtml;
   });
 
-  const submitQuickListAdd = () => {
+  const submitQuickListAdd = (forceOneOff = false) => {
     const raw = input.value.trim();
     if (!raw) return;
     const p = store.parseLine(raw);
     if (!p) return;
+    const isOneOff = forceOneOff || p.isOneOff || p.category === 'one_off';
     const data = {
       name: p.name,
-      catalogId: p.catalogId,
-      category: p.category,
+      catalogId: forceOneOff ? null : p.catalogId,
+      category: forceOneOff ? 'one_off' : p.category,
       qty: p.qty || p.matchedCatalog?.defaultUnit || '',
       note: p.note,
-      isOneOff: p.isOneOff,
-      saveToCatalog: !p.catalogId && !p.isOneOff
+      isOneOff,
+      quickAdded: true,
+      saveToCatalog: !p.catalogId && !isOneOff
     };
+
+    const loc = getItemLocationStatus(data.catalogId, data.name, list.id, store.state);
+    if (loc?.status === 'on_this_list') {
+      clearLiInput();
+      openQuickQtyModal(app, {
+        item: loc.item,
+        title: `${loc.item.name} (już na tej liście)`,
+        currentQty: loc.item.qty,
+        currentNote: loc.item.note,
+        onSave: (qty, note) => store.updateListItem(list.id, loc.item.id, { qty, note })
+      });
+      return;
+    }
+    if (loc?.status === 'in_backlog') {
+      clearLiInput();
+      store.moveBacklogItemsToList([loc.item.id], { targetListId: list.id });
+      sound.playMove();
+      app.toast(`📝 Przeniesiono „${loc.item.name}” z „Do kupienia” na tę listę!`);
+      return;
+    }
+
     const dups = findDuplicates(data.name, data.catalogId, store.state);
     const go = () => {
+      clearLiInput();
       store.addItemToList(list.id, data);
       sound.playAdd();
-      app.toast(`🛒 Dodano „${data.name}”`);
+      app.toast(data.saveToCatalog
+        ? `🆕 Dodano „${data.name}” (też w Bazie → Ostatnio dodane)`
+        : `🛒 Dodano „${data.name}”`);
     };
     if (dups.length) openDuplicateGuardModal(app, { name: data.name, duplicates: dups, onAddAnyway: go });
     else go();
   };
 
   input.addEventListener('keydown', (e) => {
-    if (e.key === 'Enter') { e.preventDefault(); submitQuickListAdd(); }
+    if (e.key === 'Enter') { e.preventDefault(); submitQuickListAdd(false); }
   });
-  container.querySelector('#liQuickAddBtn').addEventListener('click', submitQuickListAdd);
+  container.querySelector('#liQuickAddBtn').addEventListener('click', () => submitQuickListAdd(false));
 
   acBox.addEventListener('click', (e) => {
+    const newBtn = e.target.closest('[data-li-add-new]');
+    if (newBtn) {
+      submitQuickListAdd(newBtn.dataset.liAddNew === 'oneoff');
+      return;
+    }
+
+    const hereBtn = e.target.closest('[data-li-existing-here]');
+    if (hereBtn) {
+      const existing = items.find(i => i.id === hereBtn.dataset.liExistingHere);
+      clearLiInput();
+      if (existing) {
+        openQuickQtyModal(app, {
+          item: existing,
+          title: `${existing.name} (już na tej liście)`,
+          currentQty: existing.qty,
+          currentNote: existing.note,
+          onSave: (qty, note) => store.updateListItem(list.id, existing.id, { qty, note })
+        });
+      }
+      return;
+    }
+
+    const pullBtn = e.target.closest('[data-li-pull-backlog]');
+    if (pullBtn) {
+      clearLiInput();
+      store.moveBacklogItemsToList([pullBtn.dataset.liPullBacklog], { targetListId: list.id });
+      sound.playMove();
+      app.toast('📝 Przeniesiono z „Do kupienia” na tę listę!');
+      return;
+    }
+
     const btn = e.target.closest('[data-li-pick-cat]');
     if (!btn) return;
     const c = store.getCatalogItem(btn.dataset.liPickCat);
     if (!c) return;
     const dups = findDuplicates(c.name, c.id, store.state);
     const go = () => {
+      clearLiInput();
       store.addItemToList(list.id, {
-        name: c.name, catalogId: c.id, category: c.category, qty: c.defaultUnit || ''
+        name: c.name, catalogId: c.id, category: c.category, qty: c.defaultUnit || '', quickAdded: true
       });
       sound.playAdd();
     };
@@ -445,6 +567,13 @@ function renderSingleStoreList(container, app, list) {
       app.uiState.lists.openListId = null;
       sound.setWakeLock(false);
       renderListsView(container, app);
+      return;
+    }
+
+    if (e.target.closest('#pickFromBacklogBtn')) {
+      app.uiState.expPick.targetListId = list.id;
+      app.uiState.expPick.storeId = null;
+      app.navigate('exp_pick');
       return;
     }
 

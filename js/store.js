@@ -6,7 +6,7 @@ import { vault } from './vault.js';
 import { cloudSync } from './cloudSync.js';
 import { parseNaturalProductLine, predictBestStoreId, normalizePl, computeItemUrgencyScore } from './smartEngine.js';
 
-export const APP_VERSION = '1.1.0';
+export const APP_VERSION = '1.2.0';
 const STATE_KEY = 'szopka_shared_state_v1';
 const PREFS_KEY = 'szopka_device_prefs_v1';
 
@@ -17,8 +17,8 @@ function uid(prefix = 'id') {
 function createInitialSharedState() {
   const now = Date.now();
   return {
-    schemaVersion: 2,
-    migrations: { v2_feedback_update: true },
+    schemaVersion: 3,
+    migrations: { v2_feedback_update: true, v3_field_fixes: true },
     members: DEFAULT_MEMBERS.map(m => ({ ...m, updatedAt: now })),
     stores: DEFAULT_STORES.map(s => ({ ...s, updatedAt: now, deletedAt: null })),
     catalog: structuredClone(DEFAULT_CATALOG),
@@ -145,6 +145,34 @@ class SzopkaStore {
 
       merged.migrations.v2_feedback_update = true;
       merged.schemaVersion = 2;
+      try { localStorage.setItem(STATE_KEY, JSON.stringify(merged)); } catch {}
+    }
+
+    // Migracja v3 (uwagi po pierwszych zakupach na Placu Imbramowskim):
+    // - wyczyszczenie mylących zbiorczych aliasów (chrzan w ketchupie, sól w sosie sojowym)
+    // - aktualizacja Prezentu dla Laury na kategorię 'one_off' (Jednorazowy)
+    if (!merged.migrations.v3_field_fixes) {
+      const now = Date.now();
+      const ketch = merged.catalog.find(c => c.id === 'cat-ketchup');
+      if (ketch && Array.isArray(ketch.aliases)) {
+        ketch.aliases = ketch.aliases.filter(a => a !== 'chrzan');
+        ketch.updatedAt = now;
+      }
+      const soy = merged.catalog.find(c => c.id === 'cat-sos-sojowy');
+      if (soy) {
+        soy.name = 'Sos sojowy';
+        soy.aliases = [];
+        soy.updatedAt = now;
+      }
+      merged.backlog.forEach(item => {
+        if (item.id === 'bl-init-1' && item.category === 'gifts') {
+          item.category = 'one_off';
+          item.isOneOff = true;
+          item.updatedAt = now;
+        }
+      });
+      merged.migrations.v3_field_fixes = true;
+      merged.schemaVersion = 3;
       try { localStorage.setItem(STATE_KEY, JSON.stringify(merged)); } catch {}
     }
 
@@ -337,6 +365,7 @@ class SzopkaStore {
       defaultStoreId: data.defaultStoreId || null,
       unitPresets: Array.isArray(data.unitPresets) && data.unitPresets.length ? data.unitPresets : null,
       aliases: Array.isArray(data.aliases) ? data.aliases : [],
+      recentlyAdded: Boolean(data.recentlyAdded),
       createdAt: now,
       updatedAt: now,
       deletedAt: null
@@ -344,6 +373,14 @@ class SzopkaStore {
     this.state.catalog.unshift(entry);
     this.save({ reason: 'catalog-add' });
     return entry;
+  }
+
+  markCatalogItemReviewed(id) {
+    const c = this.getCatalogItem(id);
+    if (!c) return;
+    c.recentlyAdded = false;
+    c.updatedAt = Date.now();
+    this.save({ reason: 'catalog-review' });
   }
 
   getUnitPresetsForItem(item) {
@@ -401,13 +438,15 @@ class SzopkaStore {
     if (!cleanName) return null;
     const now = Date.now();
 
+    const isOneOffFlag = Boolean(isOneOff || category === 'one_off');
     let resolvedCatalogId = catalogId;
-    if (!resolvedCatalogId && saveToCatalog && !isOneOff) {
+    if (!resolvedCatalogId && saveToCatalog && !isOneOffFlag) {
       const created = this.saveCatalogItem({
         name: cleanName,
         category,
         defaultUnit: qty,
-        defaultStoreId: suggestedStoreId
+        defaultStoreId: suggestedStoreId,
+        recentlyAdded: true
       });
       resolvedCatalogId = created?.id || null;
     } else if (resolvedCatalogId && qty) {
@@ -429,7 +468,7 @@ class SzopkaStore {
       suggestedStoreId: suggestedStoreId || null,
       priority: priority || 'none',
       addedBy: addedBy || this.prefs.activeMemberId || 'robert',
-      isOneOff: Boolean(isOneOff),
+      isOneOff: isOneOffFlag,
       createdAt: now,
       updatedAt: now,
       deletedAt: null
@@ -547,7 +586,8 @@ class SzopkaStore {
       boughtAt: it.boughtAt || null,
       boughtBy: it.boughtBy || null,
       movedFromStoreId: it.movedFromStoreId || null,
-      isOneOff: Boolean(it.isOneOff),
+      isOneOff: Boolean(it.isOneOff || it.category === 'one_off'),
+      quickAdded: Boolean(it.quickAdded),
       createdAt: it.createdAt || now,
       updatedAt: now,
       deletedAt: null
@@ -574,23 +614,61 @@ class SzopkaStore {
     const list = this.getList(listId);
     if (!list) return null;
     const now = Date.now();
+    const isOneOffFlag = Boolean(itemData.isOneOff || itemData.category === 'one_off');
 
     let catalogId = itemData.catalogId || null;
-    if (!catalogId && itemData.saveToCatalog && !itemData.isOneOff) {
+    if (!catalogId && itemData.saveToCatalog && !isOneOffFlag) {
       const created = this.saveCatalogItem({
         name: itemData.name,
         category: itemData.category || 'pantry',
         defaultUnit: itemData.qty || '',
-        defaultStoreId: list.storeId
+        defaultStoreId: null,
+        recentlyAdded: true
       });
       catalogId = created?.id || null;
     }
 
-    const li = this.normalizeListItem({ ...itemData, catalogId }, now);
+    const li = this.normalizeListItem({ ...itemData, catalogId, isOneOff: isOneOffFlag }, now);
     list.items.unshift(li);
     list.updatedAt = now;
     this.save({ reason: 'list-item-add' });
     return li;
+  }
+
+  // Przeniesienie wybranych pozycji z „Do kupienia” prosto do konkretnego sklepu / listy (Wersja 5.2 *Dobierz!)
+  moveBacklogItemsToList(backlogIds, { targetListId = null, storeId = null, plannedDate = '', assignedTo = 'anyone' } = {}) {
+    if (!Array.isArray(backlogIds) || !backlogIds.length) return null;
+    const now = Date.now();
+    let list = targetListId ? this.getList(targetListId) : null;
+    if (!list && storeId) {
+      list = this.createList({ storeId, plannedDate, assignedTo });
+    }
+    if (!list) return null;
+
+    let count = 0;
+    for (const bid of backlogIds) {
+      const bl = this.state.backlog.find(b => b.id === bid && !b.deletedAt);
+      if (!bl) continue;
+      const li = this.normalizeListItem({
+        catalogId: bl.catalogId,
+        name: bl.name,
+        category: bl.category,
+        qty: bl.qty,
+        note: bl.note,
+        link: bl.link || '',
+        priority: bl.priority || 'none',
+        addedBy: bl.addedBy,
+        isOneOff: bl.isOneOff,
+        createdAt: bl.createdAt
+      }, now);
+      list.items.unshift(li);
+      bl.deletedAt = now;
+      bl.updatedAt = now;
+      count += 1;
+    }
+    list.updatedAt = now;
+    this.save({ reason: 'pick-for-store' });
+    return { list, count };
   }
 
   toggleListItemBought(listId, itemId) {

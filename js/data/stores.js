@@ -149,7 +149,8 @@ export const CATEGORIES = [
   { id: 'drinks',    name: 'Napoje i alkohole',       emoji: '🍷', order: 7,  color: '#7C3AED' },
   { id: 'snacks',    name: 'Przekąski i słodycze',    emoji: '🍪', order: 8,  color: '#EA580C' },
   { id: 'cleaning',  name: 'Chemia i kosmetyki',      emoji: '🧴', order: 9,  color: '#DB2777' },
-  { id: 'gifts',     name: 'Prezenty, sezonowe i dom',emoji: '🎁', order: 10, color: '#0D9488' }
+  { id: 'gifts',     name: 'Prezenty, sezonowe i dom',emoji: '🎁', order: 10, color: '#0D9488' },
+  { id: 'one_off',   name: 'Jednorazowy',             emoji: '🏷️', order: 11, color: '#64748B' }
 ];
 
 export const QUICK_QTY_PILLS = [

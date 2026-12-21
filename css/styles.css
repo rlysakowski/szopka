@@ -837,9 +837,9 @@ body.guest-mode .bottom-nav { display: none; }
   max-width: 540px;
   margin: 0 auto;
   display: grid;
-  grid-template-columns: repeat(5, 1fr);
+  grid-template-columns: repeat(7, 1fr);
   height: var(--nav-height);
-  padding: 4px 4px 0;
+  padding: 4px 2px 0;
 }
 
 .tab-btn {
@@ -852,30 +852,46 @@ body.guest-mode .bottom-nav { display: none; }
   align-items: center;
   justify-content: center;
   gap: 2px;
-  font-size: 0.7rem;
+  font-size: 0.63rem;
   font-weight: 700;
   cursor: pointer;
   font-family: inherit;
-  padding: 4px 2px;
+  padding: 4px 1px;
+  white-space: nowrap;
 }
-.tab-ico { font-size: 1.32rem; line-height: 1; }
+.tab-ico { font-size: 1.2rem; line-height: 1; }
 .tab-btn.active { color: var(--accent-strong); }
+.tab-btn.tab-exp { color: var(--purple); }
+.tab-btn.tab-exp.active { color: var(--accent-strong); }
 
 .tab-badge {
   position: absolute;
-  top: 5px;
-  right: calc(50% - 22px);
-  min-width: 18px;
-  height: 18px;
-  padding: 0 5px;
+  top: 4px;
+  right: calc(50% - 19px);
+  min-width: 17px;
+  height: 17px;
+  padding: 0 4px;
   border-radius: 999px;
   background: var(--accent);
   color: var(--accent-text);
-  font-size: 0.68rem;
+  font-size: 0.64rem;
   font-weight: 800;
   display: inline-flex;
   align-items: center;
   justify-content: center;
+}
+
+/* Przyklejony pasek pędzla sklepów (Eksperyment 5.3 *Pędzel) */
+.sticky-brush-bar {
+  position: sticky;
+  top: calc(var(--safe-top) + 4px);
+  z-index: 30;
+  background: var(--surface);
+  border: 1.5px solid var(--border-strong);
+  border-radius: 16px;
+  padding: 11px 12px;
+  margin-bottom: 12px;
+  box-shadow: var(--shadow-lg);
 }
 
 /* Bottom Sheet Modal */
