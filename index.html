@@ -1,0 +1,58 @@
+<!DOCTYPE html>
+<html lang="pl">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
+  <title>Szopka — Rodzinne Zakupy</title>
+
+  <!-- iOS PWA (iPhone 15 Pro Max + iPhone 12 — pełny ekran, bez konta deweloperskiego!) -->
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+  <meta name="apple-mobile-web-app-title" content="Szopka" />
+  <meta name="theme-color" content="#F7F5F0" id="themeColorMeta" />
+
+  <link rel="manifest" href="./manifest.json" />
+  <link rel="apple-touch-icon" sizes="180x180" href="./icons/apple-touch-icon.png" />
+  <link rel="icon" type="image/png" sizes="192x192" href="./icons/icon-192.png" />
+  <link rel="stylesheet" href="./css/styles.css" />
+</head>
+<body>
+  <main class="app-shell" id="appView"></main>
+
+  <!-- Dolna nawigacja (iOS Tab Bar — ukrywana w trybie gościa dla Agi) -->
+  <nav class="bottom-nav" id="bottomNav" aria-label="Nawigacja główna">
+    <div class="bottom-nav-inner">
+      <button class="tab-btn active" data-tab="lists">
+        <span class="tab-ico">🛒</span>
+        <span>Listy</span>
+        <span class="tab-badge" id="badgeLists" hidden></span>
+      </button>
+      <button class="tab-btn" data-tab="backlog">
+        <span class="tab-ico">📝</span>
+        <span>Do kupienia</span>
+        <span class="tab-badge" id="badgeBacklog" hidden></span>
+      </button>
+      <button class="tab-btn" data-tab="history">
+        <span class="tab-ico">🕰️</span>
+        <span>Historia</span>
+      </button>
+      <button class="tab-btn" data-tab="catalog">
+        <span class="tab-ico">📚</span>
+        <span>Baza</span>
+      </button>
+      <button class="tab-btn" data-tab="reports">
+        <span class="tab-ico">✨</span>
+        <span>Raporty</span>
+      </button>
+    </div>
+  </nav>
+
+  <!-- Bottom Sheet Modal -->
+  <div id="modalOverlay" class="modal-overlay"></div>
+
+  <!-- Toast powiadomienia -->
+  <div id="toastBox" class="toast-box" role="status" aria-live="polite"></div>
+
+  <script type="module" src="./js/app.js"></script>
+</body>
+</html>
