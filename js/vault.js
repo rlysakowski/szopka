@@ -2,8 +2,9 @@
 // Chroni listy, bazę i historię podczas zakupów w miejscach bez zasięgu.
 
 const DB_NAME = 'SzopkaVaultDB';
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 const STORE_NAME = 'snapshots';
+const PENDING_RECEIPTS_STORE = 'pendingReceipts';
 const SHADOW_KEY = 'szopka_shadow_v1';
 
 class SzopkaVault {
@@ -33,6 +34,9 @@ class SzopkaVault {
           const db = req.result;
           if (!db.objectStoreNames.contains(STORE_NAME)) {
             db.createObjectStore(STORE_NAME, { keyPath: 'key' });
+          }
+          if (!db.objectStoreNames.contains(PENDING_RECEIPTS_STORE)) {
+            db.createObjectStore(PENDING_RECEIPTS_STORE, { keyPath: 'id' });
           }
         };
         req.onsuccess = () => resolve(req.result);
@@ -93,6 +97,69 @@ class SzopkaVault {
         req.onerror = () => resolve(null);
       } catch {
         resolve(null);
+      }
+    });
+  }
+
+  // =========================================================================
+  // KOLEJKA ZDJĘĆ PARAGONÓW OFFLINE („Zapisz na później” w IndexedDB!)
+  // =========================================================================
+  async savePendingReceipt(rec) {
+    const db = await this.openDb();
+    if (!db) throw new Error('Brak dostępu do pamięci offline (IndexedDB).');
+    return new Promise((resolve, reject) => {
+      try {
+        const tx = db.transaction(PENDING_RECEIPTS_STORE, 'readwrite');
+        const st = tx.objectStore(PENDING_RECEIPTS_STORE);
+        st.put({
+          id: rec.id || ('prc-' + Date.now().toString(36)),
+          historyId: rec.historyId,
+          storeId: rec.storeId || '',
+          storeName: rec.storeName || 'Sklep',
+          storeEmoji: rec.storeEmoji || '🧾',
+          base64: rec.base64,
+          mimeType: rec.mimeType || 'image/jpeg',
+          createdAt: rec.createdAt || Date.now()
+        });
+        tx.oncomplete = () => resolve(true);
+        tx.onerror = () => reject(tx.error || new Error('Błąd zapisu kolejki paragonów.'));
+      } catch (e) {
+        reject(e);
+      }
+    });
+  }
+
+  async listPendingReceipts() {
+    const db = await this.openDb();
+    if (!db) return [];
+    return new Promise(resolve => {
+      try {
+        const tx = db.transaction(PENDING_RECEIPTS_STORE, 'readonly');
+        const st = tx.objectStore(PENDING_RECEIPTS_STORE);
+        const req = st.getAll();
+        req.onsuccess = () => {
+          const arr = Array.isArray(req.result) ? req.result : [];
+          arr.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+          resolve(arr);
+        };
+        req.onerror = () => resolve([]);
+      } catch {
+        resolve([]);
+      }
+    });
+  }
+
+  async deletePendingReceipt(id) {
+    const db = await this.openDb();
+    if (!db) return;
+    return new Promise(resolve => {
+      try {
+        const tx = db.transaction(PENDING_RECEIPTS_STORE, 'readwrite');
+        tx.objectStore(PENDING_RECEIPTS_STORE).delete(id);
+        tx.oncomplete = () => resolve(true);
+        tx.onerror = () => resolve(false);
+      } catch {
+        resolve(false);
       }
     });
   }

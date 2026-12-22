@@ -2,6 +2,7 @@
 
 import { store } from '../store.js';
 import { sound } from '../audio.js';
+import { vault } from '../vault.js';
 import { getCategoryById } from '../data/stores.js';
 import { esc, formatShortDate, renderAuthorBadge, renderTopHeader } from '../ui.js';
 import { openReceiptModal, openTripMatchReportModal } from './receiptView.js';
@@ -26,6 +27,9 @@ export function renderHistoryView(container, app) {
 
   container.innerHTML = `
     ${header}
+
+    <!-- Kolejka zdjęć paragonów zapisanych na później (ładowana z IndexedDB) -->
+    <div id="pendingReceiptsSlot"></div>
 
     ${allHistory.length > 0 ? `
       <div class="pills-scroll" style="margin-bottom:12px">
@@ -107,6 +111,52 @@ export function renderHistoryView(container, app) {
       `;
     }).join('')}
   `;
+
+  // Asynchronicznie załaduj kolejkę paragonów zapisanych na później (IndexedDB)
+  const pendingSlot = container.querySelector('#pendingReceiptsSlot');
+  if (pendingSlot) {
+    vault.listPendingReceipts().then(pendingList => {
+      if (!pendingList.length || !container.contains(pendingSlot)) return;
+      pendingSlot.innerHTML = `
+        <div class="card-accent" style="margin-bottom:12px">
+          <div class="eyebrow">⏳ KOLEJKA PARAGONÓW (${pendingList.length})</div>
+          <h3 style="margin-bottom:8px">Zapisane zdjęcia czekają na analizę</h3>
+          ${pendingList.map(pr => `
+            <div style="display:flex;align-items:center;gap:10px;padding:8px 0;border-top:1px dashed var(--border)">
+              <img src="data:image/jpeg;base64,${pr.base64}" alt="Paragon" style="width:42px;height:56px;object-fit:cover;border-radius:8px;border:1px solid var(--border);flex-shrink:0" />
+              <div style="flex:1;min-width:0">
+                <div style="font-weight:750;font-size:0.9rem">${esc(pr.storeEmoji || '🧾')} ${esc(pr.storeName)}</div>
+                <div class="xs muted">Zapisano: ${formatShortDate(pr.createdAt)}</div>
+              </div>
+              <div style="display:flex;gap:5px;flex-shrink:0">
+                <button type="button" class="btn btn-primary btn-xs" data-run-pending="${esc(pr.id)}">⚡ Analizuj</button>
+                <button type="button" class="icon-btn icon-btn-sm" data-del-pending="${esc(pr.id)}" title="Usuń z kolejki">🗑️</button>
+              </div>
+            </div>
+          `).join('')}
+        </div>
+      `;
+      pendingSlot.querySelectorAll('[data-run-pending]').forEach(btn => {
+        btn.addEventListener('click', () => {
+          const pr = pendingList.find(x => x.id === btn.dataset.runPending);
+          if (pr) {
+            openReceiptModal(app, pr.historyId, {
+              preloadedBase64: pr.base64,
+              pendingId: pr.id,
+              autoRunAi: true
+            });
+          }
+        });
+      });
+      pendingSlot.querySelectorAll('[data-del-pending]').forEach(btn => {
+        btn.addEventListener('click', async () => {
+          await vault.deletePendingReceipt(btn.dataset.delPending);
+          app.toast('🗑️ Usunięto zdjęcie z kolejki');
+          renderHistoryView(container, app);
+        });
+      });
+    }).catch(() => {});
+  }
 
   container.onclick = (e) => {
     if (app.handleGlobalClick(e)) return;

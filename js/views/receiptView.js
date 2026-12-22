@@ -5,6 +5,7 @@
 
 import { store } from '../store.js';
 import { sound } from '../audio.js';
+import { vault } from '../vault.js';
 import {
   getSavedGeminiKey,
   parsePolishReceiptText,
@@ -17,18 +18,22 @@ import { esc, formatShortDate } from '../ui.js';
 
 // ============================================================================
 // 1. MODAL: DODAJ / EDYTUJ PARAGON DLA UKOŃCZONEJ WYPRAWY
+// Obsługuje: „📥 Zapisz na później” (offline kolejka) ORAZ „⚡ Analizuj teraz” (~3-5s)
 // ============================================================================
-export function openReceiptModal(app, historyId) {
+export function openReceiptModal(app, historyId, { preloadedBase64 = null, pendingId = null, autoRunAi = false } = {}) {
   const hist = store.getHistoryEntry(historyId);
   if (!hist) return;
 
   const catalog = store.getActiveCatalog();
   const boughtItems = hist.boughtItems || [];
 
-  let mode = getSavedGeminiKey() ? 'photo' : 'livetext'; // 'photo' | 'livetext' | 'manual'
+  let mode = (preloadedBase64 || getSavedGeminiKey()) ? 'photo' : 'livetext'; // 'photo' | 'livetext' | 'manual'
   let rawTextDraft = '';
+  let stagedBase64 = preloadedBase64 || null;
+  let activePendingId = pendingId || null;
   let isLoadingAi = false;
   let errorMsg = '';
+  let autoSavedNotice = false;
 
   // Jeśli wyprawa ma już zapisany paragon, załaduj go; inaczej startowo pusty (lub dla trybu ręcznego pozycje z listy)
   let parsedItems = hist.receipt?.items?.length
@@ -95,23 +100,41 @@ export function openReceiptModal(app, historyId) {
       </div>
 
       ${errorMsg ? `<div class="banner-tip" style="border-color:var(--rose);background:var(--rose-soft);color:var(--rose)">⚠️ ${esc(errorMsg)}</div>` : ''}
+      ${autoSavedNotice ? `<div class="banner-tip">📥 <strong>Zdjęcie zostało bezpiecznie zapisane w kolejce</strong> (w 🕰️ Historii) — nie musisz robić go drugi raz, możesz przetworzyć później!</div>` : ''}
 
       ${mode === 'photo' ? `
         <div class="card-soft" style="text-align:center">
-          ${hasGeminiKey ? `
-            <div style="font-size:1.8rem;margin-bottom:4px">📸</div>
-            <div style="font-weight:750;font-size:0.9rem">Zrób zdjęcie lub wybierz paragon z Rolki</div>
-            <p class="xs muted" style="margin:4px 0 10px">Gemini Flash Vision odczyta pozycje, gramatury, marki i opusty.</p>
-            <label class="btn btn-primary btn-sm" style="cursor:pointer">
-              ${isLoadingAi ? '⏳ Analizuję paragon...' : '📷 Wybierz / zrób zdjęcie paragonu'}
+          ${stagedBase64 ? `
+            <div style="display:flex;align-items:center;gap:12px;text-align:left;margin-bottom:10px">
+              <img src="data:image/jpeg;base64,${stagedBase64}" alt="Podgląd paragonu" style="width:62px;height:82px;object-fit:cover;border-radius:10px;border:1px solid var(--border);flex-shrink:0" />
+              <div style="min-width:0">
+                <div style="font-weight:800;font-size:0.92rem">📸 Zdjęcie paragonu gotowe!</div>
+                <p class="xs muted" style="margin-top:3px">
+                  Duży paragon lub śpieszysz się? Zapisz na później i schowaj telefon. Mały paragon? Analizuj od razu (~3–5 s).
+                </p>
+              </div>
+            </div>
+            <div class="btn-row">
+              <button type="button" class="btn btn-secondary btn-sm" id="rcQueueLaterBtn" ${isLoadingAi ? 'disabled' : ''}>
+                📥 Zapisz na później
+              </button>
+              <button type="button" class="btn btn-primary btn-sm" id="rcRunAiNowBtn" ${isLoadingAi || !hasGeminiKey ? 'disabled' : ''}>
+                ${isLoadingAi ? '⏳ Analizuję (~4s)...' : '⚡ Analizuj teraz'}
+              </button>
+            </div>
+            ${!hasGeminiKey ? `<p class="xs muted" style="margin-top:7px">Aby użyć „Analizuj teraz”, dodaj darmowy klucz Gemini w ⚙️ Ustawieniach (albo zapisz zdjęcie na później).</p>` : ''}
+            <label class="btn btn-ghost btn-xs" style="margin-top:8px;cursor:pointer">
+              🔄 Zmień zdjęcie
               <input type="file" id="rcPhotoInput" accept="image/*" style="display:none" ${isLoadingAi ? 'disabled' : ''} />
             </label>
           ` : `
-            <div style="font-weight:750;font-size:0.9rem;margin-bottom:4px">🔑 Wymaga darmowego klucza Gemini API</div>
-            <p class="xs muted" style="margin-bottom:10px">
-              Wklej klucz w <strong>⚙️ Ustawienia → Skaner paragonów AI</strong> (darmowy z Google AI Studio) — ALBO użyj zakładki <strong>📋 Live Text</strong> bez żadnego klucza (na iPhone wystarczy skopiować tekst ze zdjęcia!).
-            </p>
-            <button type="button" class="btn btn-secondary btn-sm" data-rm="livetext">Przełącz na 📋 Live Text →</button>
+            <div style="font-size:1.8rem;margin-bottom:4px">📸</div>
+            <div style="font-weight:750;font-size:0.9rem">Zrób zdjęcie lub wybierz paragon z Rolki</div>
+            <p class="xs muted" style="margin:4px 0 10px">Po wybraniu zdjęcia zdecydujesz: <strong>Zapisz na później</strong> (offline, 1 sek.) albo <strong>Analizuj teraz</strong>.</p>
+            <label class="btn btn-primary btn-sm" style="cursor:pointer">
+              📷 Wybierz / zrób zdjęcie paragonu
+              <input type="file" id="rcPhotoInput" accept="image/*" style="display:none" />
+            </label>
           `}
         </div>
       ` : mode === 'livetext' ? `
@@ -202,26 +225,88 @@ export function openReceiptModal(app, historyId) {
       });
     }
 
+    const runAiAnalysis = async () => {
+      if (!stagedBase64 || isLoadingAi) return;
+      isLoadingAi = true;
+      errorMsg = '';
+      autoSavedNotice = false;
+      sound.acquireWakeLock();
+      renderSheet(sheet);
+      try {
+        const res = await parseReceiptImageWithGemini(stagedBase64, 'image/jpeg', getSavedGeminiKey(), catalog, boughtItems);
+        parsedItems = res.items;
+        sound.playFinish();
+      } catch (err) {
+        errorMsg = err.message || 'Nie udało się odczytać zdjęcia paragonu.';
+        // Bezpiecznik: jeśli iPhone zablokował ekran lub Gemini rzucił 503 -> zachowaj zdjęcie w kolejce offline!
+        if (!activePendingId) {
+          activePendingId = 'prc-' + Date.now().toString(36);
+          await vault.savePendingReceipt({
+            id: activePendingId,
+            historyId,
+            storeId: hist.storeId,
+            storeName: hist.storeName,
+            storeEmoji: hist.storeEmoji,
+            base64: stagedBase64
+          }).catch(() => {});
+          autoSavedNotice = true;
+        }
+      } finally {
+        isLoadingAi = false;
+        sound.releaseWakeLock();
+        renderSheet(sheet);
+      }
+    };
+
     const photoIn = sheet.querySelector('#rcPhotoInput');
     if (photoIn) {
       photoIn.addEventListener('change', async () => {
         const file = photoIn.files?.[0];
         if (!file) return;
-        isLoadingAi = true;
         errorMsg = '';
-        renderSheet(sheet);
+        autoSavedNotice = false;
         try {
-          const base64 = await fileToResizedBase64(file, 1600);
-          const res = await parseReceiptImageWithGemini(base64, 'image/jpeg', getSavedGeminiKey(), catalog, boughtItems);
-          parsedItems = res.items;
-          sound.playFinish();
+          stagedBase64 = await fileToResizedBase64(file, 1500);
+          sound.playAdd();
         } catch (err) {
-          errorMsg = err.message || 'Nie udało się odczytać zdjęcia paragonu.';
-        } finally {
-          isLoadingAi = false;
+          errorMsg = err.message || 'Nie udało się wczytać zdjęcia.';
+        }
+        renderSheet(sheet);
+      });
+    }
+
+    const queueLaterBtn = sheet.querySelector('#rcQueueLaterBtn');
+    if (queueLaterBtn) {
+      queueLaterBtn.addEventListener('click', async () => {
+        if (!stagedBase64) return;
+        try {
+          await vault.savePendingReceipt({
+            id: activePendingId || ('prc-' + Date.now().toString(36)),
+            historyId,
+            storeId: hist.storeId,
+            storeName: hist.storeName,
+            storeEmoji: hist.storeEmoji,
+            base64: stagedBase64
+          });
+          sound.playAdd();
+          app.closeModal();
+          app.toast('📥 Paragon zapisany na później w 🕰️ Historii — możesz schować telefon!', 3800);
+          app.render();
+        } catch (err) {
+          errorMsg = err.message || 'Nie udało się zapisać paragonu offline.';
           renderSheet(sheet);
         }
       });
+    }
+
+    const runNowBtn = sheet.querySelector('#rcRunAiNowBtn');
+    if (runNowBtn) {
+      runNowBtn.addEventListener('click', runAiAnalysis);
+    }
+
+    if (autoRunAi && stagedBase64 && !isLoadingAi && parsedItems.length === 0) {
+      autoRunAi = false;
+      setTimeout(runAiAnalysis, 50);
     }
 
     sheet.querySelectorAll('[data-rc-chk]').forEach(b => b.addEventListener('click', () => {
@@ -279,12 +364,15 @@ export function openReceiptModal(app, historyId) {
 
     const saveBtn = sheet.querySelector('#rcSaveBtn');
     if (saveBtn) {
-      saveBtn.addEventListener('click', () => {
+      saveBtn.addEventListener('click', async () => {
         const res = store.saveReceiptForHistory(historyId, {
           items: parsedItems,
           totalSum: validSum,
           storeId: hist.storeId
         });
+        if (activePendingId) {
+          await vault.deletePendingReceipt(activePendingId).catch(() => {});
+        }
         sound.playFinish();
         app.toast('🧾 Paragon zapisany w bazie cen!');
         if (res?.historyEntry) {

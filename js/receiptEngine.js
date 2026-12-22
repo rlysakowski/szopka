@@ -190,15 +190,17 @@ export function parsePolishReceiptText(rawText, catalog = [], tripBoughtItems = 
 
   const items = [];
   let pendingName = '';
+  let pendingEan = '';
 
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
     if (RECEIPT_IGNORE_RE.test(line)) {
       pendingName = '';
+      pendingEan = '';
       continue;
     }
 
-    // Obsługa linii RABAT / OPUST (odejmujemy od poprzedniej pozycji!)
+    // Obsługa linii RABAT / OPUST (np. Auchan: "OPUST Inne promocje -5,98C")
     if (/^(opust|rabat|promocj|zni[zż]k)/i.test(line)) {
       const mDisc = line.match(/-?\s*(\d+[.,]\d{2})\s*[A-DG]?$/i);
       if (mDisc && items.length > 0) {
@@ -214,49 +216,71 @@ export function parsePolishReceiptText(rawText, catalog = [], tripBoughtItems = 
         }
       }
       pendingName = '';
+      pendingEan = '';
       continue;
     }
 
-    // Wzorzec 1: Pełna linia z ilością, mnożnikiem i ceną końcową, np.:
-    // "MASŁO EKSTRA 200G 1 x 7,89 7,89A" lub "ŁOSOŚ FILET 0,520*59,90 31,15A"
+    // Wyciągnij 13-cyfrowy kod EAN jeśli występuje w wierszu (jak na paragonach Auchan!)
+    const eanMatch = line.match(/\b(\d{13})\b/);
+    const lineEan = eanMatch ? eanMatch[1] : '';
+
+    // Wzorzec Auchan 1-liniowy: "MAKARON SP 297240C C 8076800195057 2 x5,98 11,96C"
+    const auchanFullRe = /^(.+?)\s+\d{4,7}[A-DG]?\s+[A-DG]?\s*(?:\d{8,13})?\s+(\d+(?:[.,]\d+)?)\s*[x*×]\s*(\d+[.,]\d{2})\s*=?\s*(\d+[.,]\d{2})\s*[A-DG]?$/i;
+    // Wzorzec Auchan nagłówek 2-liniowy: "ŁOSOŚ ŚW.S 444989C C 2234401000000" (a waga w kolejnej linii!)
+    const auchanHeaderRe = /^(.+?)\s+\d{4,7}[A-DG]?\s+[A-DG]?\s+(\d{8,13})\s*$/i;
+    // Wzorzec 1: Pełna linia z ilością, mnożnikiem i ceną końcową
     const fullQtyRe = /^(.+?)\s+(\d+(?:[.,]\d+)?)\s*(?:kg|g|l|szt\.?|op\.?)?\s*[x*×]\s*(\d+[.,]\d{2})\s*=?\s*(\d+[.,]\d{2})\s*[A-DG]?$/i;
-    // Wzorzec 2: Sama linia matematyczna pod nazwą produktu z poprzedniego wiersza, np.:
-    // "0,520 x 59,90 = 31,15A" lub "2 szt x 4,49 8,98A"
+    // Wzorzec 2: Sama linia matematyczna pod nazwą produktu z poprzedniego wiersza, np. "1,722 x64,90 111,76C"
     const mathOnlyRe = /^(\d+(?:[.,]\d+)?)\s*(kg|g|l|szt\.?|op\.?)?\s*[x*×]\s*(\d+[.,]\d{2})\s*=?\s*(\d+[.,]\d{2})\s*[A-DG]?$/i;
-    // Wzorzec 3: Nazwa + sama cena na końcu, np. "SER GOUDA PL 250G  8,99A"
+    // Wzorzec 3: Nazwa + sama cena na końcu
     const namePriceRe = /^(.{3,}?)\s+(\d+[.,]\d{2})\s*[A-DG]?$/i;
 
     let rawName = '';
     let qtyStr = '';
     let totalPrice = NaN;
+    let ean = lineEan;
 
-    let m = line.match(fullQtyRe);
+    let m = line.match(auchanFullRe);
     if (m) {
       rawName = m[1].trim();
       const qNum = parsePlFloat(m[2]);
       qtyStr = (qNum !== 1 || /[.,]/.test(m[2])) ? (/[.,]/.test(m[2]) ? `${m[2]} kg` : `${m[2]} szt.`) : '';
       totalPrice = parsePlFloat(m[4]);
       pendingName = '';
+      pendingEan = '';
+    } else if ((m = line.match(auchanHeaderRe))) {
+      pendingName = m[1].trim();
+      pendingEan = m[2].trim();
+      continue;
+    } else if ((m = line.match(fullQtyRe))) {
+      rawName = m[1].replace(/\b\d{8,13}\b/g, '').replace(/\b\d{5,7}[A-DG]?\b/g, '').trim();
+      const qNum = parsePlFloat(m[2]);
+      qtyStr = (qNum !== 1 || /[.,]/.test(m[2])) ? (/[.,]/.test(m[2]) ? `${m[2]} kg` : `${m[2]} szt.`) : '';
+      totalPrice = parsePlFloat(m[4]);
+      pendingName = '';
+      pendingEan = '';
     } else if (pendingName && (m = line.match(mathOnlyRe))) {
       rawName = pendingName;
+      ean = pendingEan || lineEan;
       const qNum = parsePlFloat(m[1]);
       const unitHint = m[2] || (/[.,]/.test(m[1]) ? 'kg' : 'szt.');
       qtyStr = (qNum !== 1 || unitHint === 'kg') ? `${m[1]} ${unitHint}` : '';
       totalPrice = parsePlFloat(m[4]);
       pendingName = '';
+      pendingEan = '';
     } else if ((m = line.match(namePriceRe)) && !/^\d+[.,]\d{2}/.test(m[1].trim())) {
-      rawName = m[1].trim();
+      rawName = m[1].replace(/\b\d{8,13}\b/g, '').replace(/\b\d{5,7}[A-DG]?\b/g, '').trim();
       totalPrice = parsePlFloat(m[2]);
       pendingName = '';
+      pendingEan = '';
     } else if (line.length >= 3 && /[a-zA-ZąćęłńóśźżĄĆĘŁŃÓŚŹŻ]/.test(line) && !/^\d[\d\s.,:-]+$/.test(line)) {
-      // Prawdopodobnie sama nazwa produktu, a cena i waga są w następnej linijce!
       pendingName = line;
+      pendingEan = lineEan;
       continue;
     }
 
     if (!rawName || !Number.isFinite(totalPrice) || totalPrice <= 0 || totalPrice > 5000) continue;
 
-    // Jeśli w samej nazwie paragonowej jest gramatura (np. 200G, 250G, 1KG, 1L), wyciągnij ją jeśli brak qtyStr
     if (!qtyStr) {
       const packM = rawName.match(/\b(\d+(?:[.,]\d+)?\s*(?:kg|g|dag|ml|l|szt\.?))\b/i);
       if (packM) qtyStr = packM[1].toLowerCase();
@@ -269,6 +293,7 @@ export function parsePolishReceiptText(rawText, catalog = [], tripBoughtItems = 
     items.push({
       id: `ri-${i}-${Date.now().toString(36)}`,
       rawName,
+      ean: ean || '',
       catalogId: matched.catalogId,
       name: matched.matchedName,
       category: matched.category,
@@ -296,22 +321,24 @@ export async function parseReceiptImageWithGemini(base64Data, mimeType, apiKey, 
   if (!key) throw new Error('Wpisz najpierw swój darmowy klucz Gemini API w Ustawieniach (albo użyj zakładki Live Text bez klucza!).');
 
   const prompt = `Odczytaj wszystkie pozycje zakupowe z tego polskiego paragonu sklepowego.
-Uwzględnij opusty/rabaty (odejmij rabat od ceny produktu, którego dotyczy!). Pomiń nagłówki, NIP, podsumowania VAT i płatność kartą.
-Zwróć WYŁĄCZNIE czysty obiekt JSON bez markdown w dokładnie takim formacie:
+Uwzględnij opusty/rabaty (odejmij rabat od ceny produktu powyżej!). Pomiń nagłówki, NIP, podsumowania VAT i płatność kartą.
+Jeśli przy produkcie jest 13-cyfrowy kod kreskowy EAN (np. 590...), podaj go w polu "ean".
+Zwróć WYŁĄCZNIE czysty obiekt JSON bez markdown:
 {
   "total": 123.45,
   "items": [
     {
-      "rawName": "dokładna nazwa z paragonu",
-      "cleanName": "czytelna polska nazwa produktu np. Masło, Mleko, Ser żółty",
-      "variant": "marka lub wariant np. Łaciate 3,2%, Gouda, Pilos (lub pusty string)",
-      "qtyStr": "ilość z jednostką np. 200 g, 1 l, 0.52 kg, 10 szt., 1 szt.",
-      "totalPrice": 7.89
+      "rawName": "nazwa z paragonu",
+      "cleanName": "czytelna polska nazwa produktu np. Masło, Mleko, Makaron, Łosoś",
+      "variant": "marka lub wariant np. Ekstra, 3,2%, Gouda, Tortowa (lub pusty string)",
+      "ean": "13-cyfrowy kod EAN jeśli widoczny, inaczej pusty string",
+      "qtyStr": "ilość z jednostką np. 4 szt., 1.722 kg, 200 g, 1 l",
+      "totalPrice": 17.94
     }
   ]
 }`;
 
-  const bodyPayload = JSON.stringify({
+  const makeBody = (disableThinking) => JSON.stringify({
     contents: [{
       parts: [
         { text: prompt },
@@ -320,30 +347,49 @@ Zwróć WYŁĄCZNIE czysty obiekt JSON bez markdown w dokładnie takim formacie:
     }],
     generationConfig: {
       temperature: 0.1,
-      responseMimeType: 'application/json'
+      responseMimeType: 'application/json',
+      ...(disableThinking ? { thinkingConfig: { thinkingBudget: 0 } } : {})
     }
   });
 
-  // Odporna kolejka modeli (z automatycznym wykrywaniem najnowszego modelu Flash, jeśli nazwa się zmieni!)
-  const candidateModels = ['gemini-2.5-flash', 'gemini-flash-latest', 'gemini-2.5-flash-lite'];
+  // Szybka i odporna kolejka modeli:
+  // 1. gemini-2.5-flash-lite (błyskawiczny ~3s, ogromny limit, rzadko 503!)
+  // 2. gemini-2.5-flash z wyłączonym thinking (szybki ~4s zamiast 60s!)
+  // 3. gemini-flash-latest
+  // Przełącza się automatycznie przy 404, 429, 500, 502, 503!
+  const candidates = [
+    { name: 'gemini-2.5-flash-lite', noThink: true },
+    { name: 'gemini-2.5-flash',      noThink: true },
+    { name: 'gemini-flash-latest',   noThink: false }
+  ];
 
-  const callModel = async (modelName) => {
+  const callModel = async (modelName, noThink) => {
     const cleanName = modelName.replace(/^models\//, '');
     const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(cleanName)}:generateContent?key=${encodeURIComponent(key)}`;
-    return fetch(url, {
+    const r = await fetch(url, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: bodyPayload
+      body: makeBody(noThink)
     });
+    // Jeśli API odrzuci thinkingConfig z 400 -> powtórz bez thinkingConfig
+    if (r.status === 400 && noThink) {
+      return fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: makeBody(false)
+      });
+    }
+    return r;
   };
 
   let res = null;
-  for (const modelName of candidateModels) {
-    res = await callModel(modelName);
-    if (res.ok || res.status !== 404) break;
+  for (const cand of candidates) {
+    res = await callModel(cand.name, cand.noThink);
+    if (res.ok) break;
+    if (![404, 429, 500, 502, 503].includes(res.status)) break;
   }
 
-  // Jeśli wszystkie domyślne nazwy zwróciły 404 -> zapytaj API o listę aktualnych modeli Flash!
+  // Ostateczny fallback: sprawdź listę dostępnych modeli Flash
   if (!res || res.status === 404) {
     const listRes = await fetch(`https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(key)}`);
     if (listRes.ok) {
@@ -354,7 +400,7 @@ Zwróć WYŁĄCZNIE czysty obiekt JSON bez markdown w dokładnie takim formacie:
         m.supportedGenerationMethods.includes('generateContent')
       );
       if (flashModel?.name) {
-        res = await callModel(flashModel.name);
+        res = await callModel(flashModel.name, false);
       }
     }
   }
@@ -380,6 +426,7 @@ Zwróć WYŁĄCZNIE czysty obiekt JSON bez markdown w dokładnie takim formacie:
       return {
         id: `ri-ai-${idx}-${Date.now().toString(36)}`,
         rawName: String(x.rawName || x.cleanName || '').trim(),
+        ean: String(x.ean || '').replace(/\D/g, ''),
         catalogId: m.catalogId,
         name: m.catalogId ? m.matchedName : (x.cleanName || m.matchedName),
         category: m.category,
@@ -570,10 +617,10 @@ export function computePriceComparisonReport(state) {
         }
       }
     } else {
-      // Tryb 'by_variant': grupuj po wariancie!
+      // Tryb 'by_variant': grupuj po kodzie EAN (100% dokładność 1:1!) lub po wariancie/marce
       const byVariant = new Map();
       for (const r of sorted) {
-        const vKey = normalizeVariantKey(r.variantLabel || '');
+        const vKey = (r.ean && r.ean.length >= 8) ? ('ean:' + r.ean) : normalizeVariantKey(r.variantLabel || '');
         if (!byVariant.has(vKey)) byVariant.set(vKey, []);
         byVariant.get(vKey).push(r);
       }
