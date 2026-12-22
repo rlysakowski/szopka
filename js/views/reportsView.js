@@ -267,6 +267,17 @@ export function openSettingsModal(app) {
         <button class="icon-btn icon-btn-sm" data-modal-close>✕</button>
       </div>
 
+      <!-- 0. Wersja aplikacji i wymuszenie aktualizacji (1 klik — jak w Training app!) -->
+      <div class="card-soft" style="display:flex;align-items:center;justify-content:space-between;gap:10px">
+        <div>
+          <div style="font-weight:800;font-size:0.92rem">Szopka <span class="store-tag" style="background:var(--emerald-soft);color:var(--emerald);border-color:transparent">v${APP_VERSION}</span></div>
+          <div class="xs muted" style="margin-top:2px">Twoje listy, historia i klucze są w pełni bezpieczne</div>
+        </div>
+        <button type="button" class="btn btn-primary btn-sm" id="forceUpdateAppBtn" style="flex-shrink:0">
+          🔄 Pobierz nową wersję
+        </button>
+      </div>
+
       <!-- 1. Kim jesteś na tym iPhonie? -->
       <div class="card-soft">
         <div class="field-label">Kim jesteś na tym telefonie?</div>
@@ -376,6 +387,24 @@ export function openSettingsModal(app) {
         </div>
       </div>
     `;
+
+    // Wymuszenie natychmiastowego pobrania nowej wersji z GitHub Pages (jak w Training app)
+    sheet.querySelector('#forceUpdateAppBtn').addEventListener('click', async () => {
+      app.toast('🔄 Pobieram najnowszą wersję Szopki (dane są bezpieczne)...', 4000);
+      try {
+        if ('caches' in window) {
+          const keys = await caches.keys();
+          await Promise.all(keys.map(k => caches.delete(k)));
+        }
+        if ('serviceWorker' in navigator) {
+          const regs = await navigator.serviceWorker.getRegistrations();
+          await Promise.all(regs.map(r => r.update().catch(() => {})));
+          await Promise.all(regs.map(r => r.unregister().catch(() => {})));
+        }
+      } catch {}
+      const cleanUrl = window.location.origin + window.location.pathname + '?v=' + Date.now();
+      window.location.replace(cleanUrl);
+    });
 
     // Zdarzenia profilu i wyglądu
     sheet.querySelectorAll('[data-set-me]').forEach(b => b.addEventListener('click', () => {

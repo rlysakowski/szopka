@@ -7,7 +7,7 @@ import { cloudSync } from './cloudSync.js';
 import { parseNaturalProductLine, predictBestStoreId, normalizePl, computeItemUrgencyScore } from './smartEngine.js';
 import { buildReceiptMatchReport, computeNormalizedUnitPrice } from './receiptEngine.js';
 
-export const APP_VERSION = '2.0.0';
+export const APP_VERSION = '2.0.1';
 const STATE_KEY = 'szopka_shared_state_v1';
 const PREFS_KEY = 'szopka_device_prefs_v1';
 
