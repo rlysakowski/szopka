@@ -106,6 +106,56 @@ export function renderTopHeader(app, { eyebrow = 'SZOPKA', title = '', subtitle 
   `;
 }
 
+// Szybki modal dodawania NOWEJ kategorii / alejki (+ Nowa)
+export function openQuickAddCategoryModal(app, onCreated) {
+  const emojiPool = ['🏷️', '🧴', '🏠', '🔥', '🐾', '🌱', '👶', '💊', '🔧', '🍷', '🍰', '🐟'];
+  let chosenEmoji = '🏷️';
+
+  const html = `
+    <div class="modal-head">
+      <div>
+        <div class="eyebrow">NOWA ALEJKA / KATEGORIA</div>
+        <h2>Dodaj nową kategorię</h2>
+      </div>
+      <button class="icon-btn icon-btn-sm" data-modal-close>✕</button>
+    </div>
+    <div class="field">
+      <label class="field-label">Nazwa kategorii / alejki</label>
+      <input class="input" id="qcName" placeholder="np. Dla zwierzaków, Apteka, Dom i kominek..." />
+    </div>
+    <div class="field">
+      <label class="field-label">Ikona</label>
+      <div class="pills-row">
+        ${emojiPool.map(em => `<button type="button" class="pill pill-sm ${em === chosenEmoji ? 'active' : ''}" data-qc-em="${em}">${em}</button>`).join('')}
+      </div>
+    </div>
+    <div class="btn-row" style="margin-top:12px">
+      <button class="btn btn-secondary" data-modal-close>Anuluj</button>
+      <button class="btn btn-primary" id="qcSaveBtn">Dodaj i przypisz</button>
+    </div>
+  `;
+
+  app.openModal(html, (sheet) => {
+    const nameIn = sheet.querySelector('#qcName');
+    sheet.querySelectorAll('[data-qc-em]').forEach(b => b.addEventListener('click', () => {
+      chosenEmoji = b.dataset.qcEm;
+      sheet.querySelectorAll('[data-qc-em]').forEach(x => x.classList.toggle('active', x === b));
+    }));
+    const commit = () => {
+      const name = nameIn.value.trim();
+      if (!name) { app.toast('Wpisz nazwę kategorii.'); nameIn.focus(); return; }
+      const created = store.addCustomCategory({ name, emoji: chosenEmoji });
+      sound.playAdd();
+      app.closeModal();
+      app.toast(`${created.emoji} Dodano alejkę „${created.name}”!`);
+      if (typeof onCreated === 'function') onCreated(created);
+    };
+    sheet.querySelector('#qcSaveBtn').addEventListener('click', commit);
+    nameIn.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); commit(); } });
+    setTimeout(() => nameIn.focus(), 60);
+  });
+}
+
 // Szybki modal dodawania NOWEGO sklepu podczas planowania lub przenoszenia — bez utraty przypisań!
 export function openQuickAddStoreModal(app, onCreated) {
   const emojiPool = ['🏪', '🥖', '🎀', '🏡', '🛒', '🛍️', '🥕', '💊', '🐟', '📦', '🔨', '🧁'];
@@ -270,7 +320,8 @@ export function openEditItemModal(app, { mode, item, listId = null }) {
     <div class="field">
       <label class="field-label">Kategoria (alejka w sklepie)</label>
       <select class="select" id="edCat">
-        ${CATEGORIES.map(c => `<option value="${esc(c.id)}" ${item.category === c.id ? 'selected' : ''}>${c.emoji} ${esc(c.name)}</option>`).join('')}
+        ${item.category === 'uncategorized' ? `<option value="uncategorized" selected>❓ Brak kategorii</option>` : ''}
+        ${store.getAllCategories().map(c => `<option value="${esc(c.id)}" ${item.category === c.id ? 'selected' : ''}>${c.emoji} ${esc(c.name)}</option>`).join('')}
       </select>
     </div>
     ${mode === 'backlog' ? `
@@ -320,6 +371,9 @@ export function openEditItemModal(app, { mode, item, listId = null }) {
         store.updateBacklogItem(item.id, patch);
       } else {
         store.updateListItem(listId, item.id, patch);
+        if (patch.category && patch.category !== 'uncategorized') {
+          store.assignItemCategory(listId, item.id, patch.category);
+        }
       }
       app.closeModal();
       app.toast('✅ Zaktualizowano produkt');

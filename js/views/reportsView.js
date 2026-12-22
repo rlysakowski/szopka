@@ -5,10 +5,18 @@ import { store, APP_VERSION } from '../store.js';
 import { cloudSync } from '../cloudSync.js';
 import { vault } from '../vault.js';
 import { computeHomeReports } from '../smartEngine.js';
+import {
+  computePriceComparisonReport,
+  formatPln,
+  getSavedGeminiKey,
+  saveGeminiKey
+} from '../receiptEngine.js';
+import { openBasketEstimatorModal } from './receiptView.js';
 import { esc, renderTopHeader } from '../ui.js';
 
 export function renderReportsView(container, app) {
   const rep = computeHomeReports(store.state);
+  const priceRep = computePriceComparisonReport(store.state);
 
   const header = renderTopHeader(app, {
     eyebrow: 'WSPÓLNE ODKRYCIA DOMU',
@@ -128,6 +136,83 @@ export function renderReportsView(container, app) {
       ` : ''}
     `}
 
+    <!-- Sekcja: 💰 Porównanie cen między sklepami (na bazie paragonów, z poszanowaniem marek!) -->
+    <div class="section-head">
+      <span class="section-title">💰 Ceny i porównanie sklepów</span>
+      <button class="btn btn-secondary btn-xs" id="repOpenEstimatorBtn">💰 Kalkulator koszyka</button>
+    </div>
+
+    ${!priceRep.hasData ? `
+      <div class="card">
+        <h3>🧾 Brak jeszcze paragonów w bazie cen</h3>
+        <p class="muted small" style="margin-top:5px">
+          Dodaj paragon po zakończeniu zakupów (albo w zakładce <strong>🕰️ Historia</strong>), a pojawi się tu indeks cenowy sklepów, uczciwe porównanie 1:1 tych samych produktów i Kalkulator Koszyka!
+        </p>
+      </div>
+    ` : `
+      ${priceRep.storeIndex.length > 0 ? `
+        <div class="card">
+          <h2 style="margin-bottom:4px">🏷️ Średni poziom cen sklepów (pary 1:1)</h2>
+          <p class="xs muted" style="margin-bottom:10px">Liczone wyłącznie na towarach prostych i tych samych markach/wariantach</p>
+          ${priceRep.storeIndex.map(s => {
+            const pctTxt = s.avgDiffPct === 0 ? 'w punkt średniej' : s.avgDiffPct < 0 ? `${s.avgDiffPct}% taniej` : `+${s.avgDiffPct}% drożej`;
+            const color = s.avgDiffPct <= -2 ? 'var(--emerald)' : s.avgDiffPct >= 4 ? 'var(--rose)' : 'var(--accent)';
+            const barW = Math.max(15, Math.min(100, 75 + s.avgDiffPct * 2));
+            return `
+              <div class="bar-row">
+                <div class="bar-row-top">
+                  <span>${s.emoji} ${esc(s.name)} <span class="xs dim">(${s.pairsCount} por.)</span></span>
+                  <strong style="color:${color}">${pctTxt}</strong>
+                </div>
+                <div class="bar-track">
+                  <div class="bar-fill" style="width:${barW}%;background:${color}"></div>
+                </div>
+              </div>
+            `;
+          }).join('')}
+        </div>
+      ` : ''}
+
+      ${priceRep.comparisons.length > 0 ? `
+        <div class="card">
+          <h2 style="margin-bottom:10px">⚖️ Ten sam produkt w różnych sklepach</h2>
+          ${priceRep.comparisons.slice(0, 10).map(c => `
+            <div style="padding:9px 0;border-bottom:1px dashed var(--border)">
+              <div class="card-row" style="margin-bottom:6px">
+                <strong style="font-size:0.9rem">
+                  ${esc(c.name)}${c.variantLabel ? ` • ${esc(c.variantLabel)}` : ''}
+                  <span class="xs dim">(za 1 ${esc(c.baseUnit)})</span>
+                </strong>
+                ${c.matchType === 'exact_1to1'
+                  ? `<span class="xs" style="color:var(--emerald);font-weight:800">✅ 1:1 • różn. ${formatPln(c.diff)}</span>`
+                  : `<span class="xs" style="color:var(--warn-text);font-weight:800">⚠️ różne marki</span>`
+                }
+              </div>
+              <div style="display:grid;grid-template-columns:repeat(${Math.min(3, c.stores.length)},1fr);gap:6px">
+                ${c.stores.slice(0, 3).map(st => `
+                  <div class="card-soft" style="margin:0;padding:7px 8px;text-align:center;${st.isBest ? 'border-color:var(--emerald)' : ''}">
+                    <div class="xs muted">${st.storeEmoji} ${esc(st.storeName)}</div>
+                    ${st.variantLabel && c.matchType !== 'exact_1to1' ? `<div class="xs dim">${esc(st.variantLabel)}</div>` : ''}
+                    <strong style="font-size:0.86rem;${st.isBest ? 'color:var(--emerald)' : ''}">${formatPln(st.unitPrice)}</strong>
+                  </div>
+                `).join('')}
+              </div>
+            </div>
+          `).join('')}
+        </div>
+      ` : `
+        <div class="card-soft small muted">
+          🧾 Zapisano już <strong>${priceRep.totalRecords}</strong> cen z paragonów. Gdy ten sam produkt (i wariant) pojawi się na paragonie z drugiego sklepu, pokażemy tu porównanie cen!
+        </div>
+      `}
+
+      ${priceRep.excludedNames.length > 0 ? `
+        <div class="card-soft xs muted" style="display:flex;justify-content:space-between;gap:8px;align-items:center">
+          <span>⚪ Poza rankingiem sklepów (różne jakości): <strong>${esc(priceRep.excludedNames.slice(0, 4).join(', '))}${priceRep.excludedNames.length > 4 ? '…' : ''}</strong></span>
+        </div>
+      ` : ''}
+    `}
+
     <!-- Wspólne odznaki Co-op -->
     <div class="section-head">
       <span class="section-title">🏅 Wspólne odznaki domu (${rep.unlockedBadgesCount}/${rep.badges.length})</span>
@@ -155,7 +240,10 @@ export function renderReportsView(container, app) {
   `;
 
   container.onclick = (e) => {
-    app.handleGlobalClick(e);
+    if (app.handleGlobalClick(e)) return;
+    if (e.target.closest('#repOpenEstimatorBtn')) {
+      openBasketEstimatorModal(app);
+    }
   };
 }
 
@@ -267,6 +355,17 @@ export function openSettingsModal(app) {
         </div>
       </div>
 
+      <!-- 4b. Skaner paragonów AI (opcjonalny klucz Gemini API — tylko lokalnie!) -->
+      <div class="card-soft">
+        <div class="eyebrow">📸 SKANER PARAGONÓW AI (OPCJONALNIE)</div>
+        <div class="field" style="margin-bottom:8px">
+          <label class="field-label">Darmowy klucz Gemini API (z Google AI Studio — zapisany TYLKO na tym telefonie)</label>
+          <input class="input" id="geminiKeyInput" type="password" value="${esc(getSavedGeminiKey())}" placeholder="AIza..." autocomplete="off" />
+        </div>
+        <button class="btn btn-secondary btn-sm" id="saveGeminiKeyBtn">💾 Zapisz klucz Gemini</button>
+        <p class="xs muted" style="margin-top:6px">Bez klucza zawsze działa wklejanie tekstu z Apple Live Text (100% lokalnie).</p>
+      </div>
+
       <!-- 5. Kopia zapasowa JSON / SZ1 -->
       <div class="card-soft">
         <div class="field-label">Kopia zapasowa i eksport danych (w tym pełna historia)</div>
@@ -345,6 +444,13 @@ export function openSettingsModal(app) {
     sheet.querySelector('#previewAgaBtn').addEventListener('click', () => {
       app.closeModal();
       app.enterGuestMode('aga');
+    });
+
+    // Klucz Gemini API (lokalny)
+    sheet.querySelector('#saveGeminiKeyBtn').addEventListener('click', () => {
+      const k = sheet.querySelector('#geminiKeyInput').value.trim();
+      saveGeminiKey(k);
+      app.toast(k ? '🔑 Zapisano klucz Gemini API (tylko lokalnie)' : 'Usunięto klucz Gemini API');
     });
 
     // Backup

@@ -16,7 +16,7 @@ import {
   getTimeGreeting,
   pickRandom
 } from '../data/humor.js';
-import { searchCatalog, findDuplicates, getItemLocationStatus, normalizePl } from '../smartEngine.js';
+import { searchCatalog, findDuplicates, getItemLocationStatus, guessCategoryFromText, normalizePl } from '../smartEngine.js';
 import {
   esc,
   renderAuthorBadge,
@@ -26,8 +26,10 @@ import {
   openQuickQtyModal,
   openEditItemModal,
   openDuplicateGuardModal,
-  openQuickAddStoreModal
+  openQuickAddStoreModal,
+  openQuickAddCategoryModal
 } from '../ui.js';
+import { openReceiptModal } from './receiptView.js';
 
 export function renderListsView(container, app) {
   const openListId = app.uiState.lists.openListId;
@@ -229,46 +231,103 @@ function renderSingleStoreList(container, app, list) {
   const pct = total > 0 ? Math.round((bought.length / total) * 100) : 0;
   const groupByCat = store.prefs.groupByCategory !== false;
   const boughtCollapsed = Boolean(app.uiState.lists.boughtCollapsed);
+  const allCategories = store.getAllCategories();
+  const openAislePickerId = app.uiState.lists.openAislePickerId || null;
 
-  const renderItemRow = (item) => {
-    const cat = getCategoryById(item.category);
+  const renderAislePickerInline = (item) => `
+    <div style="margin-top:9px;padding-top:9px;border-top:1px dashed var(--border);width:100%">
+      <div class="pills-row">
+        ${allCategories.map(c => `
+          <button type="button" class="pill pill-sm ${item.category === c.id ? 'active' : ''}" data-assign-aisle="${esc(item.id)}|${esc(c.id)}">
+            ${c.emoji} ${esc(c.name)}
+          </button>
+        `).join('')}
+        <button type="button" class="pill pill-sm pill-new-store" data-new-aisle-for="${esc(item.id)}">+ Nowa</button>
+      </div>
+    </div>
+  `;
+
+  const renderUncatRow = (item) => {
+    const sugId = item.suggestedCategory || guessCategoryFromText(item.name);
+    const sugCat = getCategoryById(sugId, store.state.customCategories);
+    const pickerOpen = openAislePickerId === item.id;
     const needsQty = !item.qty && !item.note;
     return `
-      <div class="item-row ${item.bought ? 'bought' : ''}">
-        <button type="button" class="check-circle ${item.bought ? 'checked' : ''}" data-toggle-item="${esc(item.id)}" aria-label="Odznacz">
-          ✓
-        </button>
-        <div class="item-body" data-edit-li="${esc(item.id)}">
-          <div class="item-top">
-            ${!groupByCat ? `<span>${cat.emoji}</span>` : ''}
-            <span class="item-name">${esc(item.name)}</span>
-            ${renderAuthorBadge(item.addedBy)}
-            ${renderPriorityBadge(item.priority)}
+      <div class="item-row" style="border-color:var(--warn-border);flex-direction:column;gap:0">
+        <div style="display:flex;align-items:flex-start;gap:10px;width:100%">
+          <button type="button" class="check-circle ${item.bought ? 'checked' : ''}" data-toggle-item="${esc(item.id)}" aria-label="Odznacz">✓</button>
+          <div class="item-body" data-edit-li="${esc(item.id)}">
+            <div class="item-top">
+              <span class="item-name">${esc(item.name)}</span>
+              ${renderAuthorBadge(item.addedBy)}
+              ${renderPriorityBadge(item.priority)}
+            </div>
+            ${item.note ? `<div class="item-note">📝 ${esc(item.note)}</div>` : ''}
+            <div class="item-meta">
+              ${item.qty
+                ? `<button type="button" class="qty-tag" data-quick-qty-li="${esc(item.id)}">${esc(item.qty)}</button>`
+                : (needsQty ? `<button type="button" class="qty-missing-tag" data-quick-qty-li="${esc(item.id)}">❓ Ile?</button>` : '')
+              }
+              <span class="store-tag">${sugCat.emoji} ${esc(sugCat.name)}</span>
+              <button type="button" class="icon-btn icon-btn-sm" style="background:var(--accent);color:var(--accent-text);border-color:var(--accent)" data-assign-aisle="${esc(item.id)}|${esc(sugCat.id)}" title="Przypisz: ${esc(sugCat.name)}">💾</button>
+              <button type="button" class="icon-btn icon-btn-sm" data-toggle-aisle-picker="${esc(item.id)}" title="Wybierz inną alejkę">📂</button>
+            </div>
           </div>
-          ${item.note ? `<div class="item-note">📝 ${esc(item.note)}</div>` : ''}
-          <div class="item-meta">
-            ${item.qty
-              ? `<button type="button" class="qty-tag" data-quick-qty-li="${esc(item.id)}">${esc(item.qty)}</button>`
-              : (needsQty && !item.bought
-                  ? `<button type="button" class="qty-missing-tag" data-quick-qty-li="${esc(item.id)}">❓ Ile?</button>`
-                  : '')
-            }
-            ${item.movedFromStoreId ? `<span class="moved-tag">⇄ Przeniesione</span>` : ''}
-            ${item.link ? `<a href="${esc(item.link)}" target="_blank" rel="noopener" class="store-tag" style="text-decoration:none" data-stop-prop>🔗 Link</a>` : ''}
-          </div>
-        </div>
-        ${!item.bought ? `
           <div class="item-actions">
             <button class="icon-btn icon-btn-sm" data-move-item="${esc(item.id)}" title="Przenieś do innego sklepu">⇄</button>
+            <button class="icon-btn icon-btn-sm" data-trash-item="${esc(item.id)}" title="Przenieś do „Do kupienia”">🗑️</button>
           </div>
-        ` : ''}
+        </div>
+        ${pickerOpen ? renderAislePickerInline(item) : ''}
       </div>
     `;
   };
 
-  // Grupowanie niekupionych: na samej górze „🆕 Dopisane na szybko”, a poniżej wg kategorii (alejek)
-  const quickAddedUnbought = unbought.filter(i => i.quickAdded);
-  const regularUnbought = unbought.filter(i => !i.quickAdded);
+  const renderItemRow = (item) => {
+    const cat = getCategoryById(item.category, store.state.customCategories);
+    const needsQty = !item.qty && !item.note;
+    const pickerOpen = openAislePickerId === item.id;
+    return `
+      <div class="item-row ${item.bought ? 'bought' : ''}" style="flex-direction:column;gap:0">
+        <div style="display:flex;align-items:flex-start;gap:10px;width:100%">
+          <button type="button" class="check-circle ${item.bought ? 'checked' : ''}" data-toggle-item="${esc(item.id)}" aria-label="Odznacz">
+            ✓
+          </button>
+          <div class="item-body" data-edit-li="${esc(item.id)}">
+            <div class="item-top">
+              ${!groupByCat ? `<span>${cat.emoji}</span>` : ''}
+              <span class="item-name">${esc(item.name)}</span>
+              ${renderAuthorBadge(item.addedBy)}
+              ${renderPriorityBadge(item.priority)}
+            </div>
+            ${item.note ? `<div class="item-note">📝 ${esc(item.note)}</div>` : ''}
+            <div class="item-meta">
+              ${item.qty
+                ? `<button type="button" class="qty-tag" data-quick-qty-li="${esc(item.id)}">${esc(item.qty)}</button>`
+                : (needsQty && !item.bought
+                    ? `<button type="button" class="qty-missing-tag" data-quick-qty-li="${esc(item.id)}">❓ Ile?</button>`
+                    : '')
+              }
+              ${item.movedFromStoreId ? `<span class="moved-tag">⇄ Przeniesione</span>` : ''}
+              ${item.link ? `<a href="${esc(item.link)}" target="_blank" rel="noopener" class="store-tag" style="text-decoration:none" data-stop-prop>🔗 Link</a>` : ''}
+            </div>
+          </div>
+          ${!item.bought ? `
+            <div class="item-actions">
+              <button class="icon-btn icon-btn-sm" style="${pickerOpen ? 'border-color:var(--accent);color:var(--accent-strong)' : ''}" data-toggle-aisle-picker="${esc(item.id)}" title="Zmień alejkę">⇅</button>
+              <button class="icon-btn icon-btn-sm" data-move-item="${esc(item.id)}" title="Przenieś do innego sklepu">⇄</button>
+              <button class="icon-btn icon-btn-sm" data-trash-item="${esc(item.id)}" title="Przenieś z powrotem do „Do kupienia”">🗑️</button>
+            </div>
+          ` : ''}
+        </div>
+        ${pickerOpen && !item.bought ? renderAislePickerInline(item) : ''}
+      </div>
+    `;
+  };
+
+  // Grupowanie niekupionych: na samej górze TYLKO „❓ Brak kategorii”, a reszta prosto do swoich alejek!
+  const uncatUnbought = unbought.filter(i => !i.category || i.category === 'uncategorized');
+  const categorizedUnbought = unbought.filter(i => i.category && i.category !== 'uncategorized');
 
   let unboughtHtml = '';
   if (unbought.length === 0 && total > 0) {
@@ -288,42 +347,46 @@ function renderSingleStoreList(container, app, list) {
       </div>
     `;
   } else {
-    if (quickAddedUnbought.length > 0) {
+    if (uncatUnbought.length > 0) {
       unboughtHtml += `
         <div class="section-head" style="margin-top:10px">
-          <span class="section-title" style="color:var(--accent-strong)">🆕 Dopisane na szybko (${quickAddedUnbought.length})</span>
+          <span class="section-title" style="color:var(--warn-text)">❓ Brak kategorii (${uncatUnbought.length})</span>
+          <span class="xs dim">💾 zatwierdź • 📂 zmień</span>
         </div>
-        ${quickAddedUnbought.map(renderItemRow).join('')}
+        ${uncatUnbought.map(renderUncatRow).join('')}
       `;
     }
-    if (groupByCat && regularUnbought.length > 0) {
+    if (groupByCat && categorizedUnbought.length > 0) {
       const groups = new Map();
-      regularUnbought.forEach(it => {
+      categorizedUnbought.forEach(it => {
         const cid = it.category || 'pantry';
         if (!groups.has(cid)) groups.set(cid, []);
         groups.get(cid).push(it);
       });
-      const orderedCats = CATEGORIES.filter(c => groups.has(c.id));
+      const orderedCats = allCategories.filter(c => groups.has(c.id));
       unboughtHtml += orderedCats.map(c => `
         <div class="section-head" style="margin-top:12px">
           <span class="section-title">${c.emoji} ${esc(c.name)} (${groups.get(c.id).length})</span>
         </div>
         ${groups.get(c.id).map(renderItemRow).join('')}
       `).join('');
-    } else if (regularUnbought.length > 0) {
-      unboughtHtml += regularUnbought.map(renderItemRow).join('');
+    } else if (categorizedUnbought.length > 0) {
+      unboughtHtml += categorizedUnbought.map(renderItemRow).join('');
     }
   }
 
   container.innerHTML = `
     <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:10px">
       <button class="btn btn-secondary btn-sm" id="backToListsBtn">← Listy</button>
-      <div style="display:flex;gap:6px">
+      <div style="display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end">
+        <button class="btn btn-secondary btn-xs" id="refreshAislesBtn" title="Zaktualizuj alejki z Bazy">
+          🔄 Sprawdź alejki
+        </button>
         <button class="btn btn-secondary btn-xs" id="pickFromBacklogBtn" title="Dobierz produkty z Do kupienia">
           🎯 *Dobierz
         </button>
         <button class="btn btn-ghost btn-xs" id="toggleWakeBtn" title="Ekran nie gaśnie w sklepie">
-          ${store.prefs.keepScreenAwake ? '☀️ Ekran ON' : '🌙 Ekran Auto'}
+          ${store.prefs.keepScreenAwake ? '☀️ ON' : '🌙 Auto'}
         </button>
         <button class="icon-btn icon-btn-sm" id="editListMetaBtn" title="Edytuj listę">✏️</button>
       </div>
@@ -361,7 +424,7 @@ function renderSingleStoreList(container, app, list) {
 
     <!-- Przełącznik grupowania -->
     <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:8px">
-      <span class="xs muted">Do kupienia: <strong>${unbought.length}</strong> • kliknij ⇄ jeśli brak w sklepie</span>
+      <span class="xs muted">Do kupienia: <strong>${unbought.length}</strong> • ⇅ alejka • ⇄ sklep • 🗑️ cofnij</span>
       <button class="pill pill-sm ${groupByCat ? 'active' : ''}" id="toggleGroupCatBtn">
         ${groupByCat ? '🗂️ Alejki ON' : '🗂️ Alejki OFF'}
       </button>
@@ -416,8 +479,8 @@ function renderSingleStoreList(container, app, list) {
             <span>✨ <strong>Dodaj nowy: „${esc(val)}”</strong></span>
             <span class="xs" style="color:var(--accent-strong);font-weight:800">+ Lista i Baza</span>
           </button>
-          <button type="button" class="autocomplete-item" style="flex:0 0 auto" data-li-add-new="oneoff" title="Dodaj jako jednorazowy (bez zapisu do stałej Bazy)">
-            <span>🏷️ Jednoraz.</span>
+          <button type="button" class="autocomplete-item" style="flex:0 0 auto" data-li-add-new="oneoff" title="Dodaj tylko na tę listę (bez zapisu do stałej Bazy)">
+            <span>Bez bazy</span>
           </button>
         </div>
       `;
@@ -428,7 +491,7 @@ function renderSingleStoreList(container, app, list) {
         rowsHtml += `<div class="xs dim" style="padding:3px 4px 1px;font-weight:700">Podobne w bazie:</div>`;
       }
       rowsHtml += hits.map(c => {
-        const cat = getCategoryById(c.category);
+        const cat = getCategoryById(c.category, store.state.customCategories);
         const loc = getItemLocationStatus(c.id, c.name, list.id, store.state);
         let rightBadge = `<span class="xs muted">+ Dodaj</span>`;
         let actionAttr = `data-li-pick-cat="${esc(c.id)}"`;
@@ -462,15 +525,15 @@ function renderSingleStoreList(container, app, list) {
     if (!raw) return;
     const p = store.parseLine(raw);
     if (!p) return;
-    const isOneOff = forceOneOff || p.isOneOff || p.category === 'one_off';
+    const isOneOff = forceOneOff || p.isOneOff;
     const data = {
       name: p.name,
       catalogId: forceOneOff ? null : p.catalogId,
-      category: forceOneOff ? 'one_off' : p.category,
+      category: p.category,
+      suggestedCategory: p.suggestedCategory,
       qty: p.qty || p.matchedCatalog?.defaultUnit || '',
       note: p.note,
       isOneOff,
-      quickAdded: true,
       saveToCatalog: !p.catalogId && !isOneOff
     };
 
@@ -552,7 +615,7 @@ function renderSingleStoreList(container, app, list) {
     const go = () => {
       clearLiInput();
       store.addItemToList(list.id, {
-        name: c.name, catalogId: c.id, category: c.category, qty: c.defaultUnit || '', quickAdded: true
+        name: c.name, catalogId: c.id, category: c.category, qty: c.defaultUnit || ''
       });
       sound.playAdd();
     };
@@ -564,9 +627,17 @@ function renderSingleStoreList(container, app, list) {
     if (e.target.closest('[data-stop-prop]')) return;
 
     if (e.target.closest('#backToListsBtn')) {
+      store.cleanupEmptyListIfNeeded(list.id);
       app.uiState.lists.openListId = null;
+      app.uiState.lists.openAislePickerId = null;
       sound.setWakeLock(false);
       renderListsView(container, app);
+      return;
+    }
+
+    if (e.target.closest('#refreshAislesBtn')) {
+      const moved = store.refreshListAislesFromCatalog(list.id);
+      app.toast(moved > 0 ? `🔄 Uporządkowano alejki (${moved} poz.)` : '✅ Wszystkie alejki są już aktualne!');
       return;
     }
 
@@ -574,6 +645,52 @@ function renderSingleStoreList(container, app, list) {
       app.uiState.expPick.targetListId = list.id;
       app.uiState.expPick.storeId = null;
       app.navigate('exp_pick');
+      return;
+    }
+
+    const togAisle = e.target.closest('[data-toggle-aisle-picker]');
+    if (togAisle) {
+      e.stopPropagation();
+      const id = togAisle.dataset.toggleAislePicker;
+      app.uiState.lists.openAislePickerId = openAislePickerId === id ? null : id;
+      renderSingleStoreList(container, app, list);
+      return;
+    }
+
+    const assignAisle = e.target.closest('[data-assign-aisle]');
+    if (assignAisle) {
+      e.stopPropagation();
+      const [itemId, catId] = assignAisle.dataset.assignAisle.split('|');
+      app.uiState.lists.openAislePickerId = null;
+      store.assignItemCategory(list.id, itemId, catId);
+      const c = getCategoryById(catId, store.state.customCategories);
+      sound.playAdd();
+      app.toast(`${c.emoji} Przypisano do: ${c.name}`);
+      return;
+    }
+
+    const newAisle = e.target.closest('[data-new-aisle-for]');
+    if (newAisle) {
+      e.stopPropagation();
+      const itemId = newAisle.dataset.newAisleFor;
+      openQuickAddCategoryModal(app, (createdCat) => {
+        app.uiState.lists.openAislePickerId = null;
+        store.assignItemCategory(list.id, itemId, createdCat.id);
+      });
+      return;
+    }
+
+    const trashBtn = e.target.closest('[data-trash-item]');
+    if (trashBtn) {
+      e.stopPropagation();
+      const item = items.find(i => i.id === trashBtn.dataset.trashItem);
+      const itemName = item ? item.name : 'Produkt';
+      store.trashListItemToBacklog(list.id, trashBtn.dataset.trashItem);
+      sound.playMove();
+      if (!store.getList(list.id)) {
+        app.uiState.lists.openListId = null;
+      }
+      app.toast(`↩️ Przeniesiono „${itemName}” do „Do kupienia”`);
       return;
     }
 
@@ -750,171 +867,55 @@ function openMoveItemModal(app, sourceList, item) {
 }
 
 // ============================================================================
-// MODAL: „ZAKUPY ZAKOŃCZONE” (z pełnym wyborem co zrobić z niekupionymi!)
+// 1-KLIKOWE „ZAKUPY ZAKOŃCZONE” (niekupione automatycznie wracają do „Do kupienia” bez pytania!)
 // ============================================================================
 function openFinishShoppingModal(app, list) {
-  const items = (list.items || []).filter(i => !i.deletedAt);
-  const bought = items.filter(i => i.bought);
-  const unbought = items.filter(i => !i.bought);
   const st = store.getStore(list.storeId);
+  const res = store.finishShoppingList(list.id, { toNewListItemIds: [] });
+  sound.playFinish();
+  sound.setWakeLock(false);
+  app.uiState.lists.openListId = null;
+  app.uiState.lists.openAislePickerId = null;
 
-  // Scenariusz 1: Kupiono 100% pozycji!
-  if (unbought.length === 0) {
-    const res = store.finishShoppingList(list.id);
-    sound.playFinish();
-    sound.setWakeLock(false);
-    app.uiState.lists.openListId = null;
-    const quote = getStoreCompleteQuote(list.storeId, store.prefs.humorMode);
-    app.openModal(`
-      <div style="text-align:center;padding:8px 0">
-        <div style="font-size:3rem;margin-bottom:6px">🎉</div>
-        <h2>${st ? st.emoji : '🛒'} ${esc(list.title)} — 100%!</h2>
-        <p class="muted" style="margin:10px 0 14px">${esc(quote)}</p>
-        <div class="card-soft small" style="margin-bottom:14px">
-          Zapisano <strong>${res?.boughtCount || 0} kupionych produktów</strong> w Historii.<br/>
-          Silnik nawyków zaktualizowany! 🧠
+  const quote = getStoreCompleteQuote(list.storeId, store.prefs.humorMode);
+  const boughtCount = res?.boughtCount || 0;
+  const toBacklogCount = res?.toBacklogCount || 0;
+  const histId = res?.historyEntry?.id || null;
+
+  app.openModal(`
+    <div style="text-align:center;padding:6px 0">
+      <div style="font-size:2.8rem;margin-bottom:6px">${st ? st.emoji : '🛒'}🎉</div>
+      <h2>${esc(list.title)} zakończony!</h2>
+      <p class="muted small" style="margin:8px 0 12px">${esc(quote)}</p>
+      <div class="card-soft small" style="text-align:left;margin-bottom:14px">
+        <div style="display:flex;justify-content:space-between;padding:3px 0">
+          <span>✅ Kupione (zapisane w Historii)</span>
+          <strong>${boughtCount} poz.</strong>
         </div>
-        <button class="btn btn-primary btn-lg btn-block" data-modal-close>Super, zamykam!</button>
+        ${toBacklogCount > 0 ? `
+          <div style="display:flex;justify-content:space-between;padding:3px 0;border-top:1px dashed var(--border);margin-top:4px;padding-top:6px">
+            <span>📝 Niekupione (automat. → Do kupienia)</span>
+            <strong>${toBacklogCount} poz.</strong>
+          </div>
+        ` : ''}
       </div>
-    `);
-    return;
-  }
-
-  // Scenariusz 2: Zostały niekupione rzeczy — pytanie czy utworzyć nową listę i z którymi, a reszta -> Backlog!
-  const stores = store.getActiveStores();
-  const otherLists = store.getActiveLists().filter(l => l.id !== list.id);
-  const stateMap = new Map(unbought.map(i => [i.id, 'backlog'])); // 'new_list' | 'backlog' | 'discard'
-  let destMode = 'new'; // 'new' | 'existing'
-  let destStoreId = stores.find(s => s.id !== list.storeId)?.id || list.storeId;
-  let destExistingId = otherLists[0]?.id || '';
-
-  const renderSheet = (sheet) => {
-    const toNewIds = [...stateMap.entries()].filter(([, v]) => v === 'new_list').map(([k]) => k);
-    const toBacklogCount = [...stateMap.entries()].filter(([, v]) => v === 'backlog').length;
-    const discardIds = [...stateMap.entries()].filter(([, v]) => v === 'discard').map(([k]) => k);
-
-    sheet.innerHTML = `
-      <div class="modal-handle"></div>
-      <div class="modal-head">
-        <div>
-          <div class="eyebrow">ZAKOŃCZENIE ZAKUPÓW</div>
-          <h2>Zostało ${unbought.length} niekupionych rzeczy</h2>
-        </div>
-        <button class="icon-btn icon-btn-sm" data-modal-close>✕</button>
-      </div>
-      <p class="muted small" style="margin-bottom:10px">
-        Kupione (<strong>${bought.length}</strong>) trafią do Historii. Zaznacz, które z pozostałych mają trafić do <strong>nowej listy</strong> — reszta automatycznie wróci do <strong>„Do kupienia”</strong>!
-      </p>
-
-      <div style="max-height:36dvh;overflow-y:auto;margin-bottom:12px">
-        ${unbought.map(item => {
-          const mode = stateMap.get(item.id);
-          return `
-            <div class="item-row" style="padding:9px 10px;${mode === 'discard' ? 'opacity:0.45' : ''}">
-              <button type="button" class="check-circle ${mode === 'new_list' ? 'checked' : ''}" data-fin-toggle="${esc(item.id)}" title="Zaznacz do nowej listy">✓</button>
-              <div style="flex:1;min-width:0">
-                <div style="font-weight:700;font-size:0.92rem;${mode === 'discard' ? 'text-decoration:line-through' : ''}">
-                  ${esc(item.name)} ${item.qty ? `<span class="dim small">(${esc(item.qty)})</span>` : ''}
-                </div>
-                <div class="xs" style="margin-top:2px;font-weight:700;color:${mode === 'new_list' ? 'var(--emerald)' : mode === 'discard' ? 'var(--rose)' : 'var(--accent-strong)'}">
-                  ${mode === 'new_list' ? '🛒 → Nowa / inna lista' : mode === 'discard' ? '🗑️ Odrzuć (niepotrzebne)' : '📝 → Wróci do „Do kupienia”'}
-                </div>
-              </div>
-              <button type="button" class="icon-btn icon-btn-sm" data-fin-discard="${esc(item.id)}" title="Rezygnuję z zakupu">🗑️</button>
-            </div>
-          `;
-        }).join('')}
-      </div>
-
-      ${toNewIds.length > 0 ? `
-        <div class="card-soft" style="margin-bottom:12px">
-          <div class="field-label">Gdzie wrzucić ${toNewIds.length} zaznaczone pozycje?</div>
-          ${otherLists.length > 0 ? `
-            <div class="segmented" style="margin-bottom:8px">
-              <button type="button" class="seg-btn ${destMode === 'new' ? 'active' : ''}" data-fin-destmode="new">Nowa lista</button>
-              <button type="button" class="seg-btn ${destMode === 'existing' ? 'active' : ''}" data-fin-destmode="existing">Istniejąca lista</button>
-            </div>
-          ` : ''}
-          ${destMode === 'existing' && otherLists.length > 0 ? `
-            <select class="select" id="finExistingSel">
-              ${otherLists.map(l => {
-                const s = store.getStore(l.storeId);
-                return `<option value="${esc(l.id)}" ${l.id === destExistingId ? 'selected' : ''}>${s ? s.emoji : '🛒'} ${esc(l.title)}</option>`;
-              }).join('')}
-            </select>
-          ` : `
-            <select class="select" id="finStoreSel">
-              ${stores.map(s => `<option value="${esc(s.id)}" ${s.id === destStoreId ? 'selected' : ''}>${s.emoji} ${esc(s.name)}</option>`).join('')}
-            </select>
-          `}
-        </div>
-      ` : ''}
-
-      <div class="btn-row" style="margin-bottom:8px">
-        <button class="btn btn-primary btn-block" id="finConfirmBtn">
-          ✅ Zakończ zakupy ${toNewIds.length > 0 ? `(nowa lista: ${toNewIds.length}, do kupienia: ${toBacklogCount})` : `(wszystkie ${toBacklogCount} → Do kupienia)`}
-        </button>
-      </div>
-      ${toNewIds.length === 0 ? `
-        <button class="btn btn-ghost btn-sm btn-block" id="finSelectAllNewBtn">
-          🛒 Zaznacz wszystkie niekupione do nowej listy
+      ${histId ? `
+        <button class="btn btn-primary btn-lg btn-block" id="finAddReceiptBtn" style="margin-bottom:8px">
+          🧾 Dodaj paragon (ceny i zgodność z listą)
         </button>
       ` : ''}
-    `;
-
-    sheet.querySelectorAll('[data-fin-toggle]').forEach(btn => {
-      btn.addEventListener('click', () => {
-        const id = btn.dataset.finToggle;
-        stateMap.set(id, stateMap.get(id) === 'new_list' ? 'backlog' : 'new_list');
-        renderSheet(sheet);
-      });
-    });
-
-    sheet.querySelectorAll('[data-fin-discard]').forEach(btn => {
-      btn.addEventListener('click', () => {
-        const id = btn.dataset.finDiscard;
-        stateMap.set(id, stateMap.get(id) === 'discard' ? 'backlog' : 'discard');
-        renderSheet(sheet);
-      });
-    });
-
-    sheet.querySelectorAll('[data-fin-destmode]').forEach(btn => {
-      btn.addEventListener('click', () => {
-        destMode = btn.dataset.finDestmode;
-        renderSheet(sheet);
-      });
-    });
-
-    const stSel = sheet.querySelector('#finStoreSel');
-    if (stSel) stSel.addEventListener('change', () => { destStoreId = stSel.value; });
-    const exSel = sheet.querySelector('#finExistingSel');
-    if (exSel) exSel.addEventListener('change', () => { destExistingId = exSel.value; });
-
-    const selAllBtn = sheet.querySelector('#finSelectAllNewBtn');
-    if (selAllBtn) {
-      selAllBtn.addEventListener('click', () => {
-        unbought.forEach(u => stateMap.set(u.id, 'new_list'));
-        renderSheet(sheet);
+      <button class="btn btn-secondary btn-block" data-modal-close>
+        Gotowe ${histId ? '(paragon dodam później w Historii)' : ''}
+      </button>
+    </div>
+  `, (sheet) => {
+    const rcBtn = sheet.querySelector('#finAddReceiptBtn');
+    if (rcBtn && histId) {
+      rcBtn.addEventListener('click', () => {
+        openReceiptModal(app, histId);
       });
     }
-
-    sheet.querySelector('#finConfirmBtn').addEventListener('click', () => {
-      const res = store.finishShoppingList(list.id, {
-        toNewListItemIds: toNewIds,
-        newListStoreId: destMode === 'new' ? destStoreId : null,
-        targetExistingListId: destMode === 'existing' ? destExistingId : null,
-        discardItemIds: discardIds
-      });
-      sound.playFinish();
-      sound.setWakeLock(false);
-      app.uiState.lists.openListId = null;
-      app.closeModal();
-      const quote = getStoreCompleteQuote(list.storeId, store.prefs.humorMode);
-      app.toast(quote, 4200);
-    });
-  };
-
-  app.openModal('', (sheet) => renderSheet(sheet));
+  });
 }
 
 // ============================================================================

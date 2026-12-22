@@ -1,12 +1,13 @@
 // Centralny Store aplikacji Szopka (Stan współdzielony + Preferencje lokalne urządzenia)
 
-import { DEFAULT_MEMBERS, DEFAULT_STORES, QUICK_QTY_PILLS } from './data/stores.js';
+import { DEFAULT_MEMBERS, DEFAULT_STORES, CATEGORIES, QUICK_QTY_PILLS, getDefaultCompareMode } from './data/stores.js';
 import { DEFAULT_CATALOG, createInitialBacklog } from './data/catalog.js';
 import { vault } from './vault.js';
 import { cloudSync } from './cloudSync.js';
 import { parseNaturalProductLine, predictBestStoreId, normalizePl, computeItemUrgencyScore } from './smartEngine.js';
+import { buildReceiptMatchReport, computeNormalizedUnitPrice } from './receiptEngine.js';
 
-export const APP_VERSION = '1.2.0';
+export const APP_VERSION = '2.0.0';
 const STATE_KEY = 'szopka_shared_state_v1';
 const PREFS_KEY = 'szopka_device_prefs_v1';
 
@@ -17,15 +18,21 @@ function uid(prefix = 'id') {
 function createInitialSharedState() {
   const now = Date.now();
   return {
-    schemaVersion: 3,
-    migrations: { v2_feedback_update: true, v3_field_fixes: true },
+    schemaVersion: 4,
+    migrations: { v2_feedback_update: true, v3_field_fixes: true, v4_v2_upgrade: true },
     members: DEFAULT_MEMBERS.map(m => ({ ...m, updatedAt: now })),
     stores: DEFAULT_STORES.map(s => ({ ...s, updatedAt: now, deletedAt: null })),
-    catalog: structuredClone(DEFAULT_CATALOG),
+    customCategories: [],
+    catalog: structuredClone(DEFAULT_CATALOG).map(c => ({
+      ...c,
+      compareMode: c.compareMode || getDefaultCompareMode(c.category, c.name),
+      receiptAliases: c.receiptAliases || []
+    })),
     backlog: createInitialBacklog(),
     trips: [],
     lists: [],
     history: [],
+    priceHistory: [],
     lastModifiedAt: now
   };
 }
@@ -83,11 +90,13 @@ class SzopkaStore {
       migrations: { ...(parsed.migrations || {}) },
       members: Array.isArray(parsed.members) && parsed.members.length ? parsed.members : base.members,
       stores: Array.isArray(parsed.stores) && parsed.stores.length ? parsed.stores : base.stores,
+      customCategories: Array.isArray(parsed.customCategories) ? parsed.customCategories : [],
       catalog: Array.isArray(parsed.catalog) && parsed.catalog.length ? parsed.catalog : base.catalog,
       backlog: Array.isArray(parsed.backlog) ? parsed.backlog : base.backlog,
       trips: Array.isArray(parsed.trips) ? parsed.trips : [],
       lists: Array.isArray(parsed.lists) ? parsed.lists : [],
-      history: Array.isArray(parsed.history) ? parsed.history : []
+      history: Array.isArray(parsed.history) ? parsed.history : [],
+      priceHistory: Array.isArray(parsed.priceHistory) ? parsed.priceHistory : []
     };
 
     // Upewnij się, że domyślne sklepy i produkty istnieją
@@ -173,6 +182,37 @@ class SzopkaStore {
       });
       merged.migrations.v3_field_fixes = true;
       merged.schemaVersion = 3;
+      try { localStorage.setItem(STATE_KEY, JSON.stringify(merged)); } catch {}
+    }
+
+    // Migracja v4 (Szopka v2 — po zakupach w Auchan):
+    // - usunięcie kategorii 'one_off' z alejek (przeniesienie na 'gifts' z zachowaniem isOneOff)
+    // - ustawienie domyślnych compareMode na produktach w bazie
+    // - wyczyszczenie ewentualnych pustych aktywnych list (0 produktów)
+    if (!merged.migrations.v4_v2_upgrade) {
+      const now = Date.now();
+      merged.catalog.forEach(c => {
+        if (c.category === 'one_off') c.category = 'gifts';
+        if (!c.compareMode) c.compareMode = getDefaultCompareMode(c.category, c.name);
+        if (!Array.isArray(c.receiptAliases)) c.receiptAliases = [];
+      });
+      merged.backlog.forEach(i => {
+        if (i.category === 'one_off') { i.category = 'gifts'; i.isOneOff = true; }
+      });
+      merged.lists.forEach(l => {
+        if (!l.deletedAt && l.status === 'active') {
+          (l.items || []).forEach(it => {
+            if (it.category === 'one_off') { it.category = 'gifts'; it.isOneOff = true; }
+          });
+          const activeCnt = (l.items || []).filter(i => !i.deletedAt).length;
+          if (activeCnt === 0) {
+            l.deletedAt = now;
+            l.updatedAt = now;
+          }
+        }
+      });
+      merged.migrations.v4_v2_upgrade = true;
+      merged.schemaVersion = 4;
       try { localStorage.setItem(STATE_KEY, JSON.stringify(merged)); } catch {}
     }
 
@@ -276,6 +316,38 @@ class SzopkaStore {
   }
 
   // =========================================================================
+  // KATEGORIE (ALEJKI) — wbudowane + własne (+ Nowa!)
+  // =========================================================================
+  getAllCategories() {
+    const custom = (this.state.customCategories || []).filter(c => !c.deletedAt);
+    return [...CATEGORIES, ...custom].sort((a, b) => (a.order || 99) - (b.order || 99));
+  }
+
+  addCustomCategory({ name, emoji = '🏷️' }) {
+    const clean = String(name || '').trim();
+    if (!clean) return null;
+    const norm = normalizePl(clean);
+    const existing = this.getAllCategories().find(c => normalizePl(c.name) === norm);
+    if (existing) return existing;
+
+    const now = Date.now();
+    const cat = {
+      id: uid('catgrp'),
+      name: clean,
+      emoji: emoji || '🏷️',
+      order: 20 + (this.state.customCategories?.length || 0),
+      color: '#D97706',
+      createdAt: now,
+      updatedAt: now,
+      deletedAt: null
+    };
+    if (!Array.isArray(this.state.customCategories)) this.state.customCategories = [];
+    this.state.customCategories.push(cat);
+    this.save({ reason: 'category-add' });
+    return cat;
+  }
+
+  // =========================================================================
   // SKLEPY I KATALOG PRODUKTÓW
   // =========================================================================
   getActiveStores() {
@@ -360,11 +432,13 @@ class SzopkaStore {
     const entry = {
       id: uid('cat'),
       name: data.name.trim(),
-      category: data.category || 'pantry',
+      category: (data.category && data.category !== 'uncategorized') ? data.category : 'uncategorized',
       defaultUnit: (data.defaultUnit || '').trim(),
       defaultStoreId: data.defaultStoreId || null,
       unitPresets: Array.isArray(data.unitPresets) && data.unitPresets.length ? data.unitPresets : null,
+      compareMode: data.compareMode || getDefaultCompareMode(data.category, data.name),
       aliases: Array.isArray(data.aliases) ? data.aliases : [],
+      receiptAliases: Array.isArray(data.receiptAliases) ? data.receiptAliases : [],
       recentlyAdded: Boolean(data.recentlyAdded),
       createdAt: now,
       updatedAt: now,
@@ -524,10 +598,29 @@ class SzopkaStore {
       .sort((a, b) => (a.plannedDate || '9999').localeCompare(b.plannedDate || '9999') || (b.createdAt - a.createdAt));
   }
 
-  getActiveLists() {
+  getActiveLists({ includeEmpty = false } = {}) {
     return this.state.lists
-      .filter(l => !l.deletedAt && l.status === 'active')
+      .filter(l => {
+        if (l.deletedAt || l.status !== 'active') return false;
+        if (!includeEmpty) {
+          const activeItems = (l.items || []).filter(i => !i.deletedAt).length;
+          if (activeItems === 0) return false;
+        }
+        return true;
+      })
       .sort((a, b) => (a.plannedDate || '9999').localeCompare(b.plannedDate || '9999') || (b.createdAt - a.createdAt));
+  }
+
+  cleanupEmptyListIfNeeded(listId) {
+    const list = this.getList(listId);
+    if (!list || list.status !== 'active') return false;
+    const remaining = (list.items || []).filter(i => !i.deletedAt).length;
+    if (remaining === 0) {
+      list.deletedAt = Date.now();
+      list.updatedAt = Date.now();
+      return true;
+    }
+    return false;
   }
 
   getList(id) {
@@ -576,7 +669,8 @@ class SzopkaStore {
       id: it.id && String(it.id).startsWith('li-') ? it.id : uid('li'),
       catalogId: it.catalogId || null,
       name: String(it.name || '').trim(),
-      category: it.category || 'pantry',
+      category: it.category || 'uncategorized',
+      suggestedCategory: it.suggestedCategory || null,
       qty: String(it.qty || '').trim(),
       note: String(it.note || '').trim(),
       link: String(it.link || '').trim(),
@@ -586,8 +680,7 @@ class SzopkaStore {
       boughtAt: it.boughtAt || null,
       boughtBy: it.boughtBy || null,
       movedFromStoreId: it.movedFromStoreId || null,
-      isOneOff: Boolean(it.isOneOff || it.category === 'one_off'),
-      quickAdded: Boolean(it.quickAdded),
+      isOneOff: Boolean(it.isOneOff),
       createdAt: it.createdAt || now,
       updatedAt: now,
       deletedAt: null
@@ -614,13 +707,13 @@ class SzopkaStore {
     const list = this.getList(listId);
     if (!list) return null;
     const now = Date.now();
-    const isOneOffFlag = Boolean(itemData.isOneOff || itemData.category === 'one_off');
+    const isOneOffFlag = Boolean(itemData.isOneOff);
 
     let catalogId = itemData.catalogId || null;
     if (!catalogId && itemData.saveToCatalog && !isOneOffFlag) {
       const created = this.saveCatalogItem({
         name: itemData.name,
-        category: itemData.category || 'pantry',
+        category: itemData.category || 'uncategorized',
         defaultUnit: itemData.qty || '',
         defaultStoreId: null,
         recentlyAdded: true
@@ -707,7 +800,78 @@ class SzopkaStore {
     item.deletedAt = now;
     item.updatedAt = now;
     list.updatedAt = now;
+    this.cleanupEmptyListIfNeeded(listId);
     this.save({ reason: 'item-remove' });
+  }
+
+  // Kosz 🗑️ na liście sklepu: NIE usuwa na stałe, tylko przenosi z powrotem do „Do kupienia”!
+  trashListItemToBacklog(listId, itemId) {
+    const res = this.moveListItemToStore(listId, itemId, { toBacklog: true });
+    this.cleanupEmptyListIfNeeded(listId);
+    this.save({ reason: 'trash-to-backlog' });
+    return res;
+  }
+
+  // Przypisanie / zmiana kategorii (alejki) na liście sklepowej + automatyczny zapis w Bazie produktów!
+  assignItemCategory(listId, itemId, categoryId) {
+    const list = this.getList(listId);
+    if (!list || !categoryId) return null;
+    const item = list.items.find(i => i.id === itemId && !i.deletedAt);
+    if (!item) return null;
+    const now = Date.now();
+    item.category = categoryId;
+    item.suggestedCategory = categoryId;
+    item.updatedAt = now;
+    list.updatedAt = now;
+
+    // Zapisz też na stałe w Bazie produktów (jeśli nie jest jednorazowy)
+    if (!item.isOneOff) {
+      if (item.catalogId) {
+        const cat = this.getCatalogItem(item.catalogId);
+        if (cat) {
+          cat.category = categoryId;
+          cat.recentlyAdded = false;
+          cat.updatedAt = now;
+        }
+      } else {
+        const created = this.saveCatalogItem({
+          name: item.name,
+          category: categoryId,
+          defaultUnit: item.qty || '',
+          recentlyAdded: false
+        });
+        if (created) item.catalogId = created.id;
+      }
+    }
+
+    this.save({ reason: 'assign-aisle' });
+    return item;
+  }
+
+  // Przycisk „🔄 Sprawdź alejki”: synchronizuje kategorie wszystkich pozycji z aktualną Bazą
+  refreshListAislesFromCatalog(listId) {
+    const list = this.getList(listId);
+    if (!list) return 0;
+    const now = Date.now();
+    let updatedCount = 0;
+    const catalog = this.getActiveCatalog();
+
+    (list.items || []).filter(i => !i.deletedAt).forEach(item => {
+      const cat = (item.catalogId && this.getCatalogItem(item.catalogId))
+        || catalog.find(c => normalizePl(c.name) === normalizePl(item.name));
+      if (cat && cat.category && cat.category !== 'uncategorized' && item.category !== cat.category) {
+        item.category = cat.category;
+        item.catalogId = cat.id;
+        item.updatedAt = now;
+        updatedCount += 1;
+      }
+    });
+
+    if (updatedCount > 0) {
+      list.updatedAt = now;
+      this.save({ reason: 'refresh-aisles' });
+    }
+    return updatedCount;
   }
 
   // =========================================================================
@@ -738,10 +902,13 @@ class SzopkaStore {
         qty: srcItem.qty,
         note: mergedNote,
         link: srcItem.link,
+        priority: srcItem.priority || 'none',
         suggestedStoreId: targetStoreId || null,
         addedBy: srcItem.addedBy,
         isOneOff: srcItem.isOneOff
       });
+      this.cleanupEmptyListIfNeeded(sourceListId);
+      this.save({ reason: 'item-to-backlog' });
       return { destination: 'backlog', item: bl };
     }
 
@@ -774,6 +941,7 @@ class SzopkaStore {
 
     destList.items.unshift(moved);
     destList.updatedAt = now;
+    this.cleanupEmptyListIfNeeded(sourceListId);
     this.save({ reason: 'item-move-store' });
     return { destination: 'list', list: destList, item: moved };
   }
@@ -1010,6 +1178,105 @@ class SzopkaStore {
       toBacklogCount: forBacklog.length,
       createdFollowUpList
     };
+  }
+
+  // =========================================================================
+  // PARAGONY, BAZA CEN I RAPORT ZGODNOŚCI Z LISTĄ
+  // =========================================================================
+  getHistoryEntry(historyId) {
+    return this.state.history.find(h => h.id === historyId && !h.deletedAt) || null;
+  }
+
+  saveReceiptForHistory(historyId, { items = [], totalSum = 0, storeId = null } = {}) {
+    const hist = this.getHistoryEntry(historyId);
+    if (!hist) return null;
+    const now = Date.now();
+    const resolvedStoreId = storeId || hist.storeId;
+    const validItems = items.filter(i => i.selected !== false && Number(i.totalPrice) > 0);
+
+    // 1. Zbuduj raport zgodności paragon <-> lista z tej wyprawy
+    const matchReport = buildReceiptMatchReport(validItems, hist);
+    const finalTotal = Number(totalSum) > 0 ? Math.round(Number(totalSum) * 100) / 100 : matchReport.totalReceiptSum;
+
+    // 2. Zapisz wpisy w bazie cen (priceHistory) + naucz skróty paragonowe (receiptAliases) w Bazie!
+    if (!Array.isArray(this.state.priceHistory)) this.state.priceHistory = [];
+    // Usuń ewentualne poprzednie wpisy cenowe z tej samej wyprawy (gdy użytkownik edytuje paragon)
+    this.state.priceHistory.forEach(ph => {
+      if (ph.historyId === historyId && !ph.deletedAt) {
+        ph.deletedAt = now;
+        ph.updatedAt = now;
+      }
+    });
+
+    for (const ri of validItems) {
+      let catalogId = ri.catalogId || null;
+
+      // Jeśli produkt z paragonu nie istniał w Bazie a użytkownik go zostawił -> opcjonalnie naucz bazę!
+      if (!catalogId && ri.saveToCatalog) {
+        const created = this.saveCatalogItem({
+          name: ri.name,
+          category: ri.category || 'pantry',
+          defaultUnit: ri.qtyStr || '',
+          recentlyAdded: true
+        });
+        catalogId = created?.id || null;
+      }
+
+      // Naucz skrót paragonowy w Bazie (np. "MASŁO EKSTRA 200G" -> Masło)
+      if (catalogId && ri.saveAlias && ri.rawName) {
+        const cat = this.getCatalogItem(catalogId);
+        if (cat) {
+          if (!Array.isArray(cat.receiptAliases)) cat.receiptAliases = [];
+          const normRaw = normalizePl(ri.rawName);
+          if (normRaw.length >= 3 && !cat.receiptAliases.some(a => normalizePl(a) === normRaw)) {
+            cat.receiptAliases.push(ri.rawName.trim());
+            cat.updatedAt = now;
+          }
+        }
+      }
+
+      const norm = computeNormalizedUnitPrice(ri.totalPrice, ri.qtyStr, ri.rawName || ri.name);
+      this.state.priceHistory.unshift({
+        id: uid('ph'),
+        historyId,
+        storeId: resolvedStoreId,
+        catalogId,
+        name: ri.name,
+        category: ri.category || 'pantry',
+        rawName: ri.rawName || ri.name,
+        variantLabel: String(ri.variantLabel || '').trim(),
+        qtyStr: ri.qtyStr || '',
+        totalPrice: Math.round(Number(ri.totalPrice) * 100) / 100,
+        unitPrice: norm.unitPrice,
+        baseUnit: norm.baseUnit,
+        baseQty: norm.baseQty,
+        date: hist.completedAt || now,
+        createdAt: now,
+        updatedAt: now,
+        deletedAt: null
+      });
+    }
+
+    hist.receipt = {
+      savedAt: now,
+      totalAmount: finalTotal,
+      items: validItems.map(ri => ({
+        rawName: ri.rawName || ri.name,
+        name: ri.name,
+        catalogId: ri.catalogId || null,
+        category: ri.category || 'pantry',
+        variantLabel: ri.variantLabel || '',
+        qtyStr: ri.qtyStr || '',
+        totalPrice: Math.round(Number(ri.totalPrice) * 100) / 100,
+        unitPrice: ri.unitPrice,
+        baseUnit: ri.baseUnit
+      })),
+      matchReport
+    };
+    hist.updatedAt = now;
+
+    this.save({ reason: 'receipt-save' });
+    return { historyEntry: hist, matchReport };
   }
 
   // =========================================================================

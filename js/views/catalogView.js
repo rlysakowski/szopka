@@ -2,7 +2,7 @@
 
 import { store } from '../store.js';
 import { sound } from '../audio.js';
-import { CATEGORIES, UNIT_PRESET_TEMPLATES, getCategoryById } from '../data/stores.js';
+import { UNIT_PRESET_TEMPLATES, COMPARE_MODES, getCategoryById, getDefaultCompareMode } from '../data/stores.js';
 import { normalizePl, computeProductLearningMap } from '../smartEngine.js';
 import { esc, renderTopHeader } from '../ui.js';
 
@@ -98,7 +98,7 @@ export function renderCatalogView(container, app) {
         <button class="pill pill-sm ${ui.category === 'recent' ? 'active' : ''}" data-cat-filter="recent">🆕 Ostatnio dodane (${recentlyAddedCount})</button>
       ` : ''}
       <button class="pill pill-sm ${ui.category === 'all' ? 'active' : ''}" data-cat-filter="all">Wszystkie (${catalog.length})</button>
-      ${CATEGORIES.filter(c => c.id !== 'one_off').map(c => {
+      ${store.getAllCategories().map(c => {
         const cnt = catalog.filter(x => x.category === c.id).length;
         return `<button class="pill pill-sm ${ui.category === c.id ? 'active' : ''}" data-cat-filter="${esc(c.id)}">${c.emoji} ${esc(c.name)} (${cnt})</button>`;
       }).join('')}
@@ -178,7 +178,7 @@ function renderCatalogListHtml(items, learningMap) {
     return `<div class="empty-state"><div class="empty-ico">🔍</div><h3>Nic nie znaleziono</h3><p class="muted small">Kliknij „+ Nowy”, aby dodać własny produkt do bazy.</p></div>`;
   }
   return items.map(c => {
-    const cat = getCategoryById(c.category);
+    const cat = getCategoryById(c.category, store.state.customCategories);
     const learned = learningMap.get(c.id);
     const presetsPreview = Array.isArray(c.unitPresets) && c.unitPresets.length
       ? c.unitPresets.slice(0, 3).join(', ')
@@ -225,9 +225,18 @@ function openCatalogItemModal(app, item, prefillName = '') {
       <input class="input" id="ciName" placeholder="np. Makrela, Grzyby suszone" value="${esc(initialName)}" />
     </div>
     <div class="field">
-      <label class="field-label">Kategoria</label>
+      <label class="field-label">Kategoria (alejka w sklepie)</label>
       <select class="select" id="ciCat">
-        ${CATEGORIES.filter(c => c.id !== 'one_off').map(c => `<option value="${esc(c.id)}" ${(item?.category || 'pantry') === c.id ? 'selected' : ''}>${c.emoji} ${esc(c.name)}</option>`).join('')}
+        ${store.getAllCategories().map(c => `<option value="${esc(c.id)}" ${(item?.category || 'pantry') === c.id ? 'selected' : ''}>${c.emoji} ${esc(c.name)}</option>`).join('')}
+      </select>
+    </div>
+    <div class="field">
+      <label class="field-label">Porównywanie cen w Raportach</label>
+      <select class="select" id="ciCompare">
+        ${COMPARE_MODES.map(m => {
+          const curMode = item?.compareMode || getDefaultCompareMode(item?.category || 'pantry', item?.name || '');
+          return `<option value="${esc(m.id)}" ${curMode === m.id ? 'selected' : ''}>${m.emoji} ${esc(m.label)}</option>`;
+        }).join('')}
       </select>
     </div>
     <div class="field">
@@ -281,6 +290,7 @@ function openCatalogItemModal(app, item, prefillName = '') {
         id: item?.id,
         name,
         category: sheet.querySelector('#ciCat').value,
+        compareMode: sheet.querySelector('#ciCompare').value,
         defaultUnit: unitIn.value.trim(),
         unitPresets: parsedPresets.length ? parsedPresets : null,
         defaultStoreId: sheet.querySelector('#ciStore').value || null,

@@ -149,9 +149,26 @@ export const CATEGORIES = [
   { id: 'drinks',    name: 'Napoje i alkohole',       emoji: '🍷', order: 7,  color: '#7C3AED' },
   { id: 'snacks',    name: 'Przekąski i słodycze',    emoji: '🍪', order: 8,  color: '#EA580C' },
   { id: 'cleaning',  name: 'Chemia i kosmetyki',      emoji: '🧴', order: 9,  color: '#DB2777' },
-  { id: 'gifts',     name: 'Prezenty, sezonowe i dom',emoji: '🎁', order: 10, color: '#0D9488' },
-  { id: 'one_off',   name: 'Jednorazowy',             emoji: '🏷️', order: 11, color: '#64748B' }
+  { id: 'gifts',     name: 'Prezenty, sezonowe i dom',emoji: '🎁', order: 10, color: '#0D9488' }
 ];
+
+// 3 tryby uczciwego porównywania cen między sklepami
+export const COMPARE_MODES = [
+  { id: 'commodity',  label: 'Towar prosty (1:1)',         emoji: '🟢', desc: 'Porównywany wprost za kg / l / szt. (np. warzywa, jajka, cukier)' },
+  { id: 'by_variant', label: 'Per wariant / marka',        emoji: '🟡', desc: 'Indeks 1:1 tylko dla tej samej marki/wariantu (np. mleko 3,2% vs 4,0%)' },
+  { id: 'no_compare', label: 'Poza rankingiem (różne jak.)', emoji: '⚪', desc: 'Tylko historia wydatków — nie wpływa na ranking sklepów (np. wino, prezenty)' }
+];
+
+export function getDefaultCompareMode(category, name = '') {
+  const n = String(name || '').toLowerCase();
+  if (category === 'gifts' || /wino|prosecco|szampan|prezent|oplatek|szynk|kielbas|wedlin|makrel/.test(n)) {
+    return 'no_compare';
+  }
+  if (category === 'produce' || /jajk|cukier|maka|mąka|olej|ziemniak|banan|mandarynk|jablk|jabłk/.test(n)) {
+    return 'commodity';
+  }
+  return 'by_variant';
+}
 
 export const QUICK_QTY_PILLS = [
   '1 szt.', '2 szt.', '3 szt.', '10 szt.',
@@ -159,8 +176,12 @@ export const QUICK_QTY_PILLS = [
   '10 dag', '20 dag', '1 l', '2 l', '1 op.', '2 op.'
 ];
 
-export function getCategoryById(id) {
-  return CATEGORIES.find(c => c.id === id) || CATEGORIES[CATEGORIES.length - 1];
+export function getCategoryById(id, customCategories = []) {
+  if (id === 'uncategorized') {
+    return { id: 'uncategorized', name: 'Brak kategorii', emoji: '❓', order: 0, color: '#D97706' };
+  }
+  const all = [...CATEGORIES, ...(customCategories || []).filter(c => !c.deletedAt)];
+  return all.find(c => c.id === id) || CATEGORIES[CATEGORIES.length - 1];
 }
 
 export function getDayLabelPl(dateStr) {

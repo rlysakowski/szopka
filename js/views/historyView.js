@@ -4,6 +4,8 @@ import { store } from '../store.js';
 import { sound } from '../audio.js';
 import { getCategoryById } from '../data/stores.js';
 import { esc, formatShortDate, renderAuthorBadge, renderTopHeader } from '../ui.js';
+import { openReceiptModal, openTripMatchReportModal } from './receiptView.js';
+import { formatPln } from '../receiptEngine.js';
 
 export function renderHistoryView(container, app) {
   const ui = app.uiState.history;
@@ -47,6 +49,7 @@ export function renderHistoryView(container, app) {
     ` : filtered.map(h => {
       const expanded = ui.expandedId === h.id;
       const items = h.boughtItems || [];
+      const rec = h.receipt;
       return `
         <div class="card">
           <div class="card-row" style="cursor:pointer" data-hist-toggle="${esc(h.id)}">
@@ -54,20 +57,32 @@ export function renderHistoryView(container, app) {
               <div style="font-size:1.05rem;font-weight:800">${esc(h.storeEmoji || '🛒')} ${esc(h.storeName || h.title)}</div>
               <div class="xs muted" style="margin-top:3px">
                 📅 ${formatShortDate(h.completedAt)} • <strong>${items.length}</strong> kupionych
-                ${h.unboughtCount > 0 ? ` • ${h.unboughtCount} przełożonych` : ' • 100%'}
+                ${h.unboughtCount > 0 ? ` • ${h.unboughtCount} wróciło` : ' • 100%'}
               </div>
+              ${rec ? `
+                <div class="item-meta" style="margin-top:5px">
+                  <span class="store-tag" style="background:var(--emerald-soft);color:var(--emerald);border-color:transparent">
+                    🧾 ${formatPln(rec.totalAmount)} • 🎯 ${rec.matchReport?.compliancePct ?? 100}% zgodności
+                  </span>
+                </div>
+              ` : ''}
             </div>
             <span class="muted">${expanded ? '▾' : '▸'}</span>
           </div>
 
           ${!expanded ? `
-            <div class="xs muted" style="margin-top:8px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">
-              ${items.slice(0, 6).map(i => esc(i.name)).join(', ')}${items.length > 6 ? ` +${items.length - 6}...` : ''}
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:8px">
+              <div class="xs muted" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis;flex:1;min-width:0">
+                ${items.slice(0, 5).map(i => esc(i.name)).join(', ')}${items.length > 5 ? ` +${items.length - 5}...` : ''}
+              </div>
+              <button class="btn btn-secondary btn-xs" style="flex-shrink:0" data-hist-receipt="${esc(h.id)}">
+                ${rec ? '🎯 Raport' : '🧾 Paragon'}
+              </button>
             </div>
           ` : `
             <div style="margin-top:10px;border-top:1px solid var(--border);padding-top:10px">
               ${items.map(it => {
-                const cat = getCategoryById(it.category);
+                const cat = getCategoryById(it.category, store.state.customCategories);
                 return `
                   <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:5px 0;border-bottom:1px dashed var(--border)">
                     <div style="min-width:0">
@@ -80,8 +95,11 @@ export function renderHistoryView(container, app) {
                 `;
               }).join('')}
               <div class="btn-row" style="margin-top:12px">
-                <button class="btn btn-primary btn-sm" data-hist-reuse-pick="${esc(h.id)}">✅ Wybierz produkty</button>
-                <button class="btn btn-secondary btn-sm" data-hist-reuse-all="${esc(h.id)}">🔄 Powtórz całą listę</button>
+                <button class="btn btn-primary btn-sm" data-hist-receipt="${esc(h.id)}">
+                  ${rec ? '🎯 Raport paragonu' : '🧾 Dodaj paragon'}
+                </button>
+                <button class="btn btn-secondary btn-sm" data-hist-reuse-pick="${esc(h.id)}">✅ Wybierz produkty</button>
+                <button class="btn btn-secondary btn-sm" data-hist-reuse-all="${esc(h.id)}">🔄 Powtórz</button>
               </div>
             </div>
           `}
@@ -118,6 +136,17 @@ export function renderHistoryView(container, app) {
         app.uiState.lists.openListId = res.list.id;
         app.toast(`🛒 Utworzono nową listę (${res.count} poz.)!`);
         app.navigate('lists');
+      }
+      return;
+    }
+
+    const rcBtn = e.target.closest('[data-hist-receipt]');
+    if (rcBtn) {
+      e.stopPropagation();
+      const h = allHistory.find(x => x.id === rcBtn.dataset.histReceipt);
+      if (h) {
+        if (h.receipt?.matchReport) openTripMatchReportModal(app, h);
+        else openReceiptModal(app, h.id);
       }
       return;
     }

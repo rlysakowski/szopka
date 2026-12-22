@@ -31,6 +31,7 @@ import {
   openDuplicateGuardModal,
   openQuickAddStoreModal
 } from '../ui.js';
+import { openBasketEstimatorModal } from './receiptView.js';
 
 export function renderBacklogView(container, app) {
   const ui = app.uiState.backlog;
@@ -91,6 +92,9 @@ export function renderBacklogView(container, app) {
       </button>
       <button class="btn btn-secondary btn-sm" data-action="goto-exp-brush" ${allItems.length === 0 ? 'disabled' : ''}>
         🖌️ *Pędzel
+      </button>
+      <button class="btn btn-secondary btn-sm" data-action="open-basket-est" ${allItems.length === 0 ? 'disabled' : ''}>
+        💰 Gdzie taniej?
       </button>
       <button class="btn btn-secondary btn-sm" data-action="open-messenger-import" style="flex:0 0 auto">
         📋 Z Messengera
@@ -229,8 +233,8 @@ export function renderBacklogView(container, app) {
             <span>✨ <strong>Dodaj nowy: „${esc(val)}”</strong></span>
             <span class="xs" style="color:var(--accent-strong);font-weight:800">+ Do kupienia</span>
           </button>
-          <button type="button" class="autocomplete-item" style="flex:0 0 auto" data-bl-add-new="oneoff" title="Dodaj jako jednorazowy (bez zapisu do stałej Bazy)">
-            <span>🏷️ Jednoraz.</span>
+          <button type="button" class="autocomplete-item" style="flex:0 0 auto" data-bl-add-new="oneoff" title="Dodaj bez zapisu do stałej Bazy">
+            <span>Bez bazy</span>
           </button>
         </div>
       `;
@@ -407,6 +411,11 @@ export function renderBacklogView(container, app) {
       return;
     }
 
+    if (e.target.closest('[data-action="open-basket-est"]')) {
+      openBasketEstimatorModal(app);
+      return;
+    }
+
     if (e.target.closest('[data-action="enter-plan-mode"]')) {
       initPlannerDraft(app);
       ui.planMode = true;
@@ -426,12 +435,12 @@ function handleQuickAdd(app, rawText, fallbackQty = '', priority = 'none', force
   if (!txt) return;
   const parsed = store.parseLine(txt);
   if (!parsed) return;
-  const isOneOff = forceOneOff || parsed.isOneOff || parsed.category === 'one_off';
+  const isOneOff = forceOneOff || parsed.isOneOff;
   const qty = parsed.qty || fallbackQty || (parsed.matchedCatalog?.defaultUnit || '');
   commitAddToBacklogWithGuard(app, {
     name: parsed.name,
     catalogId: forceOneOff ? null : parsed.catalogId,
-    category: forceOneOff ? 'one_off' : parsed.category,
+    category: parsed.category,
     qty,
     note: parsed.note,
     suggestedStoreId: null,

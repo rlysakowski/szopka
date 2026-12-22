@@ -74,11 +74,13 @@ export function mergeSharedStates(localState, remoteState) {
     schemaVersion: Math.max(localState.schemaVersion || 1, remoteState.schemaVersion || 1),
     members: mergeById(localState.members, remoteState.members),
     stores: mergeById(localState.stores, remoteState.stores),
+    customCategories: mergeById(localState.customCategories, remoteState.customCategories),
     catalog: mergeById(localState.catalog, remoteState.catalog),
     backlog: mergeById(localState.backlog, remoteState.backlog),
     trips: mergeById(localState.trips, remoteState.trips),
     lists: mergedLists,
     history: mergeById(localState.history, remoteState.history),
+    priceHistory: mergeById(localState.priceHistory, remoteState.priceHistory),
     lastModifiedAt: Math.max(Number(localState.lastModifiedAt || 0), Number(remoteState.lastModifiedAt || 0))
   };
 }

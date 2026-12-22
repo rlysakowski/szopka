@@ -178,17 +178,18 @@ export function parseNaturalProductLine(rawLine, catalog) {
   const matched = exactMatch;
 
   let finalName = isStrongMatch ? matched.name : (working.charAt(0).toUpperCase() + working.slice(1));
-  let finalCategory = isStrongMatch ? matched.category : guessCategoryFromText(original);
-  let isOneOff = finalCategory === 'one_off' || normalizePl(original).startsWith('prezent') || normalizePl(original).includes('oplatek');
-  if (normalizePl(original).startsWith('prezent')) {
-    finalCategory = 'one_off';
-  }
+  const guessedCat = guessCategoryFromText(original);
+  // Jeśli produkt NIE jest w bazie, ustawiamy 'uncategorized' (trafi do sekcji „❓ Brak kategorii”
+  // z podpowiedzią suggestedCategory — użytkownik 1 klikiem 💾 zatwierdzi lub 📂 zmieni!)
+  let finalCategory = isStrongMatch ? matched.category : 'uncategorized';
+  let isOneOff = normalizePl(original).startsWith('prezent') || normalizePl(original).includes('oplatek');
 
   return {
     raw: original,
     name: finalName,
     catalogId: isStrongMatch ? matched.id : null,
     category: finalCategory,
+    suggestedCategory: isStrongMatch ? matched.category : guessedCat,
     qty,
     note,
     suggestedStoreId: isStrongMatch ? matched.defaultStoreId : null,
@@ -199,9 +200,8 @@ export function parseNaturalProductLine(rawLine, catalog) {
 
 export function guessCategoryFromText(text) {
   const n = normalizePl(text);
-  if (/prezent|jednorazow/.test(n)) return 'one_off';
-  if (/oplatek|papier do pakowania|wstazk|swieczk|choink/.test(n)) return 'gifts';
-  if (/zmywark|domestos|toalet|szampon|mydl|pasta do zeb|papier toalet|proszek|plyn do|krem|dezodorant|rossmann/.test(n)) return 'cleaning';
+  if (/prezent|oplatek|papier do pakowania|wstazk|swieczk|choink/.test(n)) return 'gifts';
+  if (/zmywark|domestos|toalet|szampon|mydl|pasta do zeb|papier toalet|proszek|plyn do|krem|dezodorant|rossmann|komink|szyb/.test(n)) return 'cleaning';
   if (/wino|prosecco|piwo|sok|woda|cola|tonik|szampan/.test(n)) return 'drinks';
   if (/jablk|jakblk|mandarynk|ziemniak|kapust|grzyb|pomidor(?!.*pusz)|ogor|banan|cebul|marchew|cytryn|salat|warzyw|owoc/.test(n)) return 'produce';
   if (/chleb|bulk|bagietk|tost|tortill|drozd/.test(n)) return 'bakery';
