@@ -311,27 +311,57 @@ Zwróć WYŁĄCZNIE czysty obiekt JSON bez markdown w dokładnie takim formacie:
   ]
 }`;
 
-  const url = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=${encodeURIComponent(key)}`;
-  const res = await fetch(url, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      contents: [{
-        parts: [
-          { text: prompt },
-          { inline_data: { mime_type: mimeType || 'image/jpeg', data: base64Data } }
-        ]
-      }],
-      generationConfig: {
-        temperature: 0.1,
-        responseMimeType: 'application/json'
-      }
-    })
+  const bodyPayload = JSON.stringify({
+    contents: [{
+      parts: [
+        { text: prompt },
+        { inline_data: { mime_type: mimeType || 'image/jpeg', data: base64Data } }
+      ]
+    }],
+    generationConfig: {
+      temperature: 0.1,
+      responseMimeType: 'application/json'
+    }
   });
 
-  if (!res.ok) {
-    const errText = await res.text().catch(() => '');
-    throw new Error(`Błąd Gemini Vision (${res.status}): ${errText.slice(0, 140)}`);
+  // Odporna kolejka modeli (z automatycznym wykrywaniem najnowszego modelu Flash, jeśli nazwa się zmieni!)
+  const candidateModels = ['gemini-2.5-flash', 'gemini-flash-latest', 'gemini-2.5-flash-lite'];
+
+  const callModel = async (modelName) => {
+    const cleanName = modelName.replace(/^models\//, '');
+    const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(cleanName)}:generateContent?key=${encodeURIComponent(key)}`;
+    return fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: bodyPayload
+    });
+  };
+
+  let res = null;
+  for (const modelName of candidateModels) {
+    res = await callModel(modelName);
+    if (res.ok || res.status !== 404) break;
+  }
+
+  // Jeśli wszystkie domyślne nazwy zwróciły 404 -> zapytaj API o listę aktualnych modeli Flash!
+  if (!res || res.status === 404) {
+    const listRes = await fetch(`https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(key)}`);
+    if (listRes.ok) {
+      const listJson = await listRes.json().catch(() => ({}));
+      const flashModel = (listJson.models || []).find(m =>
+        /gemini.*flash/i.test(m.name || '') &&
+        Array.isArray(m.supportedGenerationMethods) &&
+        m.supportedGenerationMethods.includes('generateContent')
+      );
+      if (flashModel?.name) {
+        res = await callModel(flashModel.name);
+      }
+    }
+  }
+
+  if (!res || !res.ok) {
+    const errText = res ? await res.text().catch(() => '') : '';
+    throw new Error(`Błąd Gemini Vision (${res?.status || 'sieć'}): ${errText.slice(0, 160)}`);
   }
 
   const json = await res.json();
