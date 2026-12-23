@@ -32,6 +32,7 @@ export function openReceiptModal(app, historyId, { preloadedBase64 = null, pendi
   let stagedBase64 = preloadedBase64 || null;
   let activePendingId = pendingId || null;
   let isLoadingAi = false;
+  let aiStatusText = '';
   let errorMsg = '';
   let autoSavedNotice = false;
 
@@ -99,7 +100,12 @@ export function openReceiptModal(app, historyId, { preloadedBase64 = null, pendi
         <button type="button" class="seg-btn ${mode === 'manual' ? 'active' : ''}" data-rm="manual">✏️ Ręcznie</button>
       </div>
 
-      ${errorMsg ? `<div class="banner-tip" style="border-color:var(--rose);background:var(--rose-soft);color:var(--rose)">⚠️ ${esc(errorMsg)}</div>` : ''}
+      ${errorMsg ? `
+        <div class="banner-tip" style="border-color:var(--rose);background:var(--rose-soft);color:var(--rose)">
+          <div>⚠️ ${esc(errorMsg)}</div>
+          ${mode === 'photo' ? `<button type="button" class="btn btn-secondary btn-xs" style="margin-top:8px" data-rm="livetext">📋 Przełącz na Live Text (100% lokalnie, bez 503)</button>` : ''}
+        </div>
+      ` : ''}
       ${autoSavedNotice ? `<div class="banner-tip">📥 <strong>Zdjęcie zostało bezpiecznie zapisane w kolejce</strong> (w 🕰️ Historii) — nie musisz robić go drugi raz, możesz przetworzyć później!</div>` : ''}
 
       ${mode === 'photo' ? `
@@ -119,7 +125,7 @@ export function openReceiptModal(app, historyId, { preloadedBase64 = null, pendi
                 📥 Zapisz na później
               </button>
               <button type="button" class="btn btn-primary btn-sm" id="rcRunAiNowBtn" ${isLoadingAi || !hasGeminiKey ? 'disabled' : ''}>
-                ${isLoadingAi ? '⏳ Analizuję (~4s)...' : '⚡ Analizuj teraz'}
+                ${isLoadingAi ? `⏳ ${esc(aiStatusText || 'Analizuję…')}` : '⚡ Analizuj teraz'}
               </button>
             </div>
             ${!hasGeminiKey ? `<p class="xs muted" style="margin-top:7px">Aby użyć „Analizuj teraz”, dodaj darmowy klucz Gemini w ⚙️ Ustawieniach (albo zapisz zdjęcie na później).</p>` : ''}
@@ -228,17 +234,28 @@ export function openReceiptModal(app, historyId, { preloadedBase64 = null, pendi
     const runAiAnalysis = async () => {
       if (!stagedBase64 || isLoadingAi) return;
       isLoadingAi = true;
+      aiStatusText = 'Łączę z AI…';
       errorMsg = '';
       autoSavedNotice = false;
       sound.acquireWakeLock();
       renderSheet(sheet);
       try {
-        const res = await parseReceiptImageWithGemini(stagedBase64, 'image/jpeg', getSavedGeminiKey(), catalog, boughtItems);
+        const res = await parseReceiptImageWithGemini(
+          stagedBase64,
+          'image/jpeg',
+          getSavedGeminiKey(),
+          catalog,
+          boughtItems,
+          (msg) => {
+            aiStatusText = msg;
+            const btn = sheet.querySelector('#rcRunAiNowBtn');
+            if (btn) btn.textContent = '⏳ ' + msg;
+          }
+        );
         parsedItems = res.items;
         sound.playFinish();
       } catch (err) {
         errorMsg = err.message || 'Nie udało się odczytać zdjęcia paragonu.';
-        // Bezpiecznik: jeśli iPhone zablokował ekran lub Gemini rzucił 503 -> zachowaj zdjęcie w kolejce offline!
         if (!activePendingId) {
           activePendingId = 'prc-' + Date.now().toString(36);
           await vault.savePendingReceipt({
@@ -253,6 +270,7 @@ export function openReceiptModal(app, historyId, { preloadedBase64 = null, pendi
         }
       } finally {
         isLoadingAi = false;
+        aiStatusText = '';
         sound.releaseWakeLock();
         renderSheet(sheet);
       }
@@ -266,7 +284,7 @@ export function openReceiptModal(app, historyId, { preloadedBase64 = null, pendi
         errorMsg = '';
         autoSavedNotice = false;
         try {
-          stagedBase64 = await fileToResizedBase64(file, 1500);
+          stagedBase64 = await fileToResizedBase64(file, 1280);
           sound.playAdd();
         } catch (err) {
           errorMsg = err.message || 'Nie udało się wczytać zdjęcia.';

@@ -314,9 +314,13 @@ export function parsePolishReceiptText(rawText, catalog = [], tripBoughtItems = 
 }
 
 // ============================================================================
-// OPCJONALNY SKANER ZDJĘCIA PARAGONU PRZEZ GEMINI FLASH VISION API
+// OPCJONALNY SKANER ZDJĘCIA PARAGONU PRZEZ GEMINI VISION API (z dynamicznym wyborem modeli i retry na 503!)
 // ============================================================================
-export async function parseReceiptImageWithGemini(base64Data, mimeType, apiKey, catalog = [], tripBoughtItems = []) {
+function sleep(ms) {
+  return new Promise(r => setTimeout(r, ms));
+}
+
+export async function parseReceiptImageWithGemini(base64Data, mimeType, apiKey, catalog = [], tripBoughtItems = [], onProgress = null) {
   const key = String(apiKey || '').trim();
   if (!key) throw new Error('Wpisz najpierw swój darmowy klucz Gemini API w Ustawieniach (albo użyj zakładki Live Text bez klucza!).');
 
@@ -338,7 +342,7 @@ Zwróć WYŁĄCZNIE czysty obiekt JSON bez markdown:
   ]
 }`;
 
-  const makeBody = (disableThinking) => JSON.stringify({
+  const makeBody = (disableThinking, useJsonMime = true) => JSON.stringify({
     contents: [{
       parts: [
         { text: prompt },
@@ -347,72 +351,104 @@ Zwróć WYŁĄCZNIE czysty obiekt JSON bez markdown:
     }],
     generationConfig: {
       temperature: 0.1,
-      responseMimeType: 'application/json',
+      ...(useJsonMime ? { responseMimeType: 'application/json' } : {}),
       ...(disableThinking ? { thinkingConfig: { thinkingBudget: 0 } } : {})
     }
   });
 
-  // Szybka i odporna kolejka modeli:
-  // 1. gemini-2.5-flash-lite (błyskawiczny ~3s, ogromny limit, rzadko 503!)
-  // 2. gemini-2.5-flash z wyłączonym thinking (szybki ~4s zamiast 60s!)
-  // 3. gemini-flash-latest
-  // Przełącza się automatycznie przy 404, 429, 500, 502, 503!
-  const candidates = [
-    { name: 'gemini-2.5-flash-lite', noThink: true },
-    { name: 'gemini-2.5-flash',      noThink: true },
-    { name: 'gemini-flash-latest',   noThink: false }
-  ];
+  // 1. Dynamicznie wykryj dostępne na Twoim kluczu modele wizyjne (różne rodziny, żeby ominąć 503 na jednym klastrze!)
+  let modelQueue = [];
+  try {
+    if (onProgress) onProgress('Sprawdzam wolne modele AI…');
+    const listRes = await fetch(`https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(key)}`);
+    if (listRes.ok) {
+      const listJson = await listRes.json().catch(() => ({}));
+      const usable = (listJson.models || [])
+        .filter(m => {
+          const n = String(m.name || '').toLowerCase();
+          const methods = m.supportedGenerationMethods || [];
+          if (!methods.includes('generateContent')) return false;
+          if (/embed|tts|audio|imagen|veo|lyria|aqa|robotics|computer-use|learnlm/.test(n)) return false;
+          return /gemini|gemma-3/.test(n);
+        })
+        .map(m => String(m.name).replace(/^models\//, ''));
 
-  const callModel = async (modelName, noThink) => {
+      // Priorytet różnych klastrów (unikamy 3 aliasów tego samego przeciążonego klastra!)
+      const scoreModel = (name) => {
+        const n = name.toLowerCase();
+        if (n.includes('flash-lite') && !n.includes('latest')) return 100;
+        if (n.includes('gemini-3') && n.includes('flash')) return 95;
+        if (n.includes('gemini-2.5-flash') && !n.includes('lite') && !n.includes('preview')) return 85;
+        if (n.includes('gemma-3-27b')) return 80;
+        if (n.includes('gemma-3-12b')) return 75;
+        if (n.includes('gemini-2.5-pro') && !n.includes('preview')) return 70;
+        if (n.includes('flash')) return 60;
+        return 40;
+      };
+      modelQueue = [...new Set(usable)].sort((a, b) => scoreModel(b) - scoreModel(a)).slice(0, 6);
+    }
+  } catch {}
+
+  if (!modelQueue.length) {
+    modelQueue = ['gemini-2.5-flash-lite', 'gemini-2.5-flash', 'gemini-2.5-pro', 'gemma-3-27b-it'];
+  }
+
+  const callModel = async (modelName) => {
     const cleanName = modelName.replace(/^models\//, '');
+    const isGemma = cleanName.toLowerCase().includes('gemma');
+    const noThink = cleanName.toLowerCase().includes('2.5-flash');
     const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(cleanName)}:generateContent?key=${encodeURIComponent(key)}`;
-    const r = await fetch(url, {
+    let r = await fetch(url, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: makeBody(noThink)
+      body: makeBody(noThink, !isGemma)
     });
-    // Jeśli API odrzuci thinkingConfig z 400 -> powtórz bez thinkingConfig
-    if (r.status === 400 && noThink) {
-      return fetch(url, {
+    if (r.status === 400 && (noThink || !isGemma)) {
+      r = await fetch(url, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: makeBody(false)
+        body: makeBody(false, false)
       });
     }
     return r;
   };
 
   let res = null;
-  for (const cand of candidates) {
-    res = await callModel(cand.name, cand.noThink);
-    if (res.ok) break;
-    if (![404, 429, 500, 502, 503].includes(res.status)) break;
-  }
+  let lastModelTried = '';
+  const triedReport = [];
 
-  // Ostateczny fallback: sprawdź listę dostępnych modeli Flash
-  if (!res || res.status === 404) {
-    const listRes = await fetch(`https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(key)}`);
-    if (listRes.ok) {
-      const listJson = await listRes.json().catch(() => ({}));
-      const flashModel = (listJson.models || []).find(m =>
-        /gemini.*flash/i.test(m.name || '') &&
-        Array.isArray(m.supportedGenerationMethods) &&
-        m.supportedGenerationMethods.includes('generateContent')
-      );
-      if (flashModel?.name) {
-        res = await callModel(flashModel.name, false);
-      }
+  for (let i = 0; i < modelQueue.length; i++) {
+    const modelName = modelQueue[i];
+    lastModelTried = modelName;
+    if (onProgress) onProgress(`Próbuję ${modelName} (${i + 1}/${modelQueue.length})…`);
+    res = await callModel(modelName);
+    triedReport.push(`${modelName}:${res.status}`);
+    if (res.ok) break;
+    // Krótki backoff przed kolejnym modelem, jeśli Google zwróciło 503/429
+    if ([429, 500, 502, 503].includes(res.status) && i < modelQueue.length - 1) {
+      await sleep(i === 0 ? 900 : 1400);
+    } else if (res.status !== 404) {
+      break;
     }
   }
 
   if (!res || !res.ok) {
     const errText = res ? await res.text().catch(() => '') : '';
-    throw new Error(`Błąd Gemini Vision (${res?.status || 'sieć'}): ${errText.slice(0, 160)}`);
+    const is503 = res?.status === 503 || res?.status === 429;
+    if (is503) {
+      throw new Error(`Serwery darmowego Gemini są teraz przeciążone (${triedReport.join(', ')}). Spróbuj za chwilę albo użyj 📋 Live Text (działa od razu bez serwerów Google!).`);
+    }
+    throw new Error(`Błąd Gemini Vision (${lastModelTried} • ${res?.status || 'sieć'}): ${errText.slice(0, 150)}`);
   }
 
   const json = await res.json();
   const txt = json?.candidates?.[0]?.content?.parts?.[0]?.text || '';
-  const cleanedTxt = txt.replace(/^```json\s*/i, '').replace(/```$/i, '').trim();
+  // Wyciągnij obiekt JSON nawet gdyby model Gemma owinął go tekstem lub ```json
+  const jsonStart = txt.indexOf('{');
+  const jsonEnd = txt.lastIndexOf('}');
+  const cleanedTxt = (jsonStart !== -1 && jsonEnd > jsonStart)
+    ? txt.slice(jsonStart, jsonEnd + 1)
+    : txt.replace(/^```json\s*/i, '').replace(/```$/i, '').trim();
   const parsed = JSON.parse(cleanedTxt);
   const rawItems = Array.isArray(parsed.items) ? parsed.items : [];
 
