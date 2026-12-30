@@ -118,67 +118,177 @@ function parsePlFloat(str) {
   return parseFloat(cleaned);
 }
 
-export function matchReceiptLineToCatalog(rawName, catalog = [], tripBoughtItems = []) {
-  const normRaw = normalizePl(rawName);
-  if (!normRaw) return { catalogId: null, matchedName: rawName, category: 'uncategorized', fromList: false };
+// Generyczne przymiotniki / określenia, które same w sobie NIE identyfikują głównego produktu
+// (np. "wieprzowa" nie może dopasować "Galaretki wieprzowej" do "Mięsa wieprzowego mielonego"!)
+const GENERIC_MODIFIER_PREFIXES = [
+  'wieprzow', 'wolow', 'drobiow', 'ciel', 'indycz', 'kurcz',
+  'wedzon', 'suszon', 'swiez', 'mrozon', 'kiszon', 'marynowan',
+  'peln', 'chud', 'naturaln', 'greck', 'owocow', 'smakow', 'aromatycz',
+  'czerwon', 'bial', 'czarn', 'zielon', 'zolt',
+  'puszk', 'sloik', 'kawal', 'kosci', 'bez', 'ekstra', 'extra', 'bio', 'eko',
+  'duz', 'mal', 'slodk', 'slon', 'ostr', 'lagodn', 'tostow', 'miesn'
+];
 
-  // 1. Najpierw sprawdź zapamiętane aliasy paragonowe w bazie (100% trafność!)
+function isGenericModifierWord(w) {
+  if (!w || w.length < 3) return true;
+  return GENERIC_MODIFIER_PREFIXES.some(p => w.startsWith(p));
+}
+
+function wordsMatchPolish(tw, cw) {
+  if (tw === cw) return true;
+  const minLen = Math.min(tw.length, cw.length);
+  const maxLen = Math.max(tw.length, cw.length);
+  if (minLen < 5 || (maxLen - minLen) > 3) return false;
+  // Wymagaj wspólnego rdzenia min. 6 znaków (lub >= 75% krótszego słowa) — blokuje "pieczen" vs "pieczarki" i "kurczak" vs "kurczat"!
+  const reqPrefix = Math.max(6, Math.ceil(minLen * 0.75));
+  if (minLen < reqPrefix) return false;
+  return tw.slice(0, reqPrefix) === cw.slice(0, reqPrefix);
+}
+
+// Dopasowanie linii paragonu do Bazy i listy zakupowej z wagą pozycji słowa (rzeczownik główny > smak/dodatek!)
+// Dzięki temu:
+// - "DILMAH HERBATA AROMATYCZNE CYTRYNY" -> Herbata (NIE Cytryny!)
+// - "PARÓWKI Z SZYNKI TARCZYŃSKI" -> Kiełbaski / Parówki (NIE Szynka!)
+// - "WĄTROBA Z KURCZĄT" -> Wątroba z kurcząt (NIE Kura / Kurczak!)
+// - "PIECZEŃ WOŁOWA" -> Pieczeń wołowa (NIE Grzyby suszone przez "pieczarki"!)
+export function matchReceiptLineToCatalog(rawName, catalog = [], tripBoughtItems = [], cleanNameHint = '') {
+  const normRaw = normalizePl(rawName);
+  const normClean = normalizePl(cleanNameHint);
+  if (!normRaw && !normClean) {
+    return { catalogId: null, matchedName: rawName, category: 'uncategorized', fromList: false, needsReview: true };
+  }
+
+  // 1. Zapamiętane aliasy paragonowe w bazie (100% trafność!)
   for (const c of catalog) {
     if (c.deletedAt) continue;
     const rAliases = c.receiptAliases || [];
-    if (rAliases.some(a => normalizePl(a) === normRaw || (normalizePl(a).length >= 5 && normRaw.includes(normalizePl(a))))) {
+    if (normRaw && rAliases.some(a => {
+      const na = normalizePl(a);
+      return na === normRaw || (na.length >= 5 && normRaw.includes(na));
+    })) {
       const fromList = tripBoughtItems.some(bi => bi.catalogId === c.id || normalizePl(bi.name) === normalizePl(c.name));
-      return { catalogId: c.id, matchedName: c.name, category: c.category, fromList };
+      return { catalogId: c.id, matchedName: c.name, category: c.category, fromList, needsReview: false };
     }
   }
 
-  // 2. Sprawdź czy pasuje do czegoś z listy kupionej w tej wyprawie (priorytet dla produktów z tej listy!)
-  const rawWords = normRaw.split(' ').filter(w => w.length >= 3);
-  let bestListHit = null;
-  let bestListScore = 0;
-  for (const bi of tripBoughtItems) {
-    const biNorm = normalizePl(bi.name);
-    const biWords = biNorm.split(/[\s/]+/).filter(w => w.length >= 3);
-    let score = 0;
-    if (normRaw.includes(biNorm)) score = 95;
-    else {
-      for (const bw of biWords) {
-        if (rawWords.some(rw => rw === bw || (rw.length >= 4 && bw.length >= 4 && (rw.startsWith(bw.slice(0, 4)) || bw.startsWith(rw.slice(0, 4)))))) {
-          score += 45;
+  // Funkcja licząca dopasowanie nazwy produktu z wagą pozycji słowa (wcześniejsze słowo = główny produkt!)
+  const scoreAgainstText = (textNorm, targetName, aliases = []) => {
+    if (!textNorm) return 0;
+    const tWords = textNorm.split(/\s+/).filter(Boolean);
+    const candidates = [normalizePl(targetName), ...aliases.map(normalizePl)].filter(Boolean);
+    let best = 0;
+
+    for (const cand of candidates) {
+      if (textNorm === cand) return 120;
+      // Nazwy rozdzielone "/" w bazie to alternatywy (np. "Kura / Kurczak", "Pietruszka / Włoszczyzna")
+      const slashParts = cand.split('/').map(s => s.trim()).filter(Boolean);
+
+      for (const part of slashParts) {
+        if (textNorm === part) return 120;
+        const cWords = part.split(/\s+/).filter(w => w.length >= 3);
+        if (!cWords.length) continue;
+
+        let matchedCount = 0;
+        let nonGenericMatched = 0;
+        let headMatched = false;
+        let earliestPos = 99;
+
+        for (let ci = 0; ci < cWords.length; ci++) {
+          const cw = cWords[ci];
+          for (let pos = 0; pos < tWords.length; pos++) {
+            const tw = tWords[pos];
+            if (wordsMatchPolish(tw, cw)) {
+              matchedCount += 1;
+              if (!isGenericModifierWord(cw)) nonGenericMatched += 1;
+              if (ci === 0) headMatched = true;
+              if (pos < earliestPos) earliestPos = pos;
+              break;
+            }
+          }
+        }
+
+        if (matchedCount > 0) {
+          // Jeśli dopasował się wyłącznie generyczny przymiotnik (np. "wieprzowa"), odrzuć fałszywe dopasowanie!
+          if (nonGenericMatched === 0) continue;
+          // Dla nazw wielowyrazowych (np. "Mięso wieprzowe mielone") wymagaj trafienia głównego słowa lub >= 50% słów
+          const coverage = matchedCount / cWords.length;
+          if (cWords.length >= 2 && !headMatched && coverage < 0.6) continue;
+
+          // Wcześniejsza pozycja w nazwie daje znacznie wyższy wynik (np. HERBATA na poz. 1 > CYTRYNY na poz. 3!)
+          const posBonus = Math.max(0, 32 - earliestPos * 9);
+          const coverageBonus = Math.round(coverage * 45);
+          // Silna kara jeśli przed dopasowanym słowem stoi przyimek smaku/dodatku ("z szynki", "o smaku cytryny", "z kurcząt")
+          const prevWord = earliestPos > 0 ? tWords[earliestPos - 1] : '';
+          const modifierPenalty = /^(z|ze|o|smak|smaku|aromatyczne|aromatyczny|aromatyzowana|w|na|do)$/.test(prevWord) ? 45 : 0;
+          const score = 30 + coverageBonus + posBonus - modifierPenalty;
+          if (score > best) best = score;
         }
       }
     }
-    if (score > bestListScore) {
-      bestListScore = score;
-      bestListHit = bi;
+    return best;
+  };
+
+  // Najpierw oceń kandydatów z katalogu (łącząc cleanName od AI + rawName z paragonu)
+  const scoredCatalog = [];
+  for (const c of catalog) {
+    if (c.deletedAt) continue;
+    const sClean = normClean ? scoreAgainstText(normClean, c.name, c.aliases || []) * 1.25 : 0;
+    const sRaw = scoreAgainstText(normRaw, c.name, c.aliases || []);
+    const s = Math.max(sClean, sRaw);
+    if (s >= 55) {
+      const fromList = tripBoughtItems.some(bi => bi.catalogId === c.id || normalizePl(bi.name) === normalizePl(c.name));
+      scoredCatalog.push({ item: c, score: s + (fromList ? 12 : 0), rawScore: s, fromList });
     }
   }
-  if (bestListHit && bestListScore >= 45) {
+  scoredCatalog.sort((a, b) => b.score - a.score);
+
+  // Sprawdź też pozycje z listy zakupowej, które mogły nie mieć catalogId
+  let bestListOnly = null;
+  for (const bi of tripBoughtItems) {
+    if (bi.catalogId) continue;
+    const s = Math.max(
+      normClean ? scoreAgainstText(normClean, bi.name) * 1.25 : 0,
+      scoreAgainstText(normRaw, bi.name)
+    );
+    if (s >= 60 && (!bestListOnly || s > bestListOnly.score)) {
+      bestListOnly = { item: bi, score: s + 12 };
+    }
+  }
+
+  const topCat = scoredCatalog[0] || null;
+  const secondCat = scoredCatalog[1] || null;
+  const ambiguous = Boolean(topCat && secondCat && (topCat.score - secondCat.score) < 18);
+
+  if (bestListOnly && (!topCat || bestListOnly.score > topCat.score)) {
     return {
-      catalogId: bestListHit.catalogId || null,
-      matchedName: bestListHit.name,
-      category: bestListHit.category || 'pantry',
-      fromList: true
+      catalogId: null,
+      matchedName: bestListOnly.item.name,
+      category: bestListOnly.item.category || 'pantry',
+      fromList: true,
+      needsReview: false
     };
   }
 
-  // 3. Wyszukaj w pełnym katalogu (wyższy próg, żeby uniknąć pomyłek)
-  const hits = searchCatalog(rawName, catalog, 1);
-  if (hits.length) {
-    const c = hits[0];
-    const cWords = normalizePl(c.name).split(/[\s/]+/).filter(w => w.length >= 3);
-    const overlap = cWords.some(cw => rawWords.some(rw => rw === cw || (rw.length >= 5 && cw.length >= 5 && (rw.startsWith(cw.slice(0, 5)) || cw.startsWith(rw.slice(0, 5))))));
-    if (overlap) {
-      return { catalogId: c.id, matchedName: c.name, category: c.category, fromList: false };
-    }
+  if (topCat && topCat.rawScore >= 62) {
+    return {
+      catalogId: topCat.item.id,
+      matchedName: topCat.item.name,
+      category: topCat.item.category,
+      fromList: topCat.fromList,
+      needsReview: ambiguous || (!topCat.fromList && topCat.rawScore < 82)
+    };
   }
 
-  const prettyRaw = rawName.charAt(0).toUpperCase() + rawName.slice(1).toLowerCase();
+  const fallbackName = cleanNameHint
+    ? (cleanNameHint.charAt(0).toUpperCase() + cleanNameHint.slice(1))
+    : (rawName.charAt(0).toUpperCase() + rawName.slice(1).toLowerCase());
+
   return {
     catalogId: null,
-    matchedName: prettyRaw,
-    category: guessCategoryFromText(rawName),
-    fromList: false
+    matchedName: fallbackName,
+    category: guessCategoryFromText(cleanNameHint || rawName),
+    fromList: false,
+    needsReview: true
   };
 }
 
@@ -191,12 +301,14 @@ export function parsePolishReceiptText(rawText, catalog = [], tripBoughtItems = 
   const items = [];
   let pendingName = '';
   let pendingEan = '';
+  let pendingQty = '';
 
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
     if (RECEIPT_IGNORE_RE.test(line)) {
       pendingName = '';
       pendingEan = '';
+      pendingQty = '';
       continue;
     }
 
@@ -217,6 +329,7 @@ export function parsePolishReceiptText(rawText, catalog = [], tripBoughtItems = 
       }
       pendingName = '';
       pendingEan = '';
+      pendingQty = '';
       continue;
     }
 
@@ -229,7 +342,11 @@ export function parsePolishReceiptText(rawText, catalog = [], tripBoughtItems = 
     // Wzorzec Auchan nagłówek 2-liniowy: "ŁOSOŚ ŚW.S 444989C C 2234401000000" (a waga w kolejnej linii!)
     const auchanHeaderRe = /^(.+?)\s+\d{4,7}[A-DG]?\s+[A-DG]?\s+(\d{8,13})\s*$/i;
     // Wzorzec 1: Pełna linia z ilością, mnożnikiem i ceną końcową
-    const fullQtyRe = /^(.+?)\s+(\d+(?:[.,]\d+)?)\s*(?:kg|g|l|szt\.?|op\.?)?\s*[x*×]\s*(\d+[.,]\d{2})\s*=?\s*(\d+[.,]\d{2})\s*[A-DG]?$/i;
+    const fullQtyRe = /^(.+?)\s+(\d+(?:[.,]\d+)?)\s*(kg|g|l|szt\.?|op\.?)?\s*[x*×]\s*(\d+[.,]\d{2})\s*=?\s*(\d+[.,]\d{2})\s*[A-DG]?$/i;
+    // Wzorzec 1b (Delikatesy Domowe 2-liniowy): "PIĄTNICA MLEKO PEŁNE 4% 1L C 1 szt*6.60" (a cena "6.60C" w kolejnej linii!)
+    const nameQtyPendingPriceRe = /^(.+?)\s+(\d+(?:[.,]\d+)?)\s*(kg|g|l|szt\.?|op\.?)?\s*[x*×]\s*(\d+[.,]\d{2})\s*$/i;
+    // Wzorzec 1c: Sama kwota końcowa w kolejnym wierszu, np. "6.60C" lub "22.49C"
+    const priceOnlyRe = /^(\d+[.,]\d{2})\s*[A-DG]?$/i;
     // Wzorzec 2: Sama linia matematyczna pod nazwą produktu z poprzedniego wiersza, np. "1,722 x64,90 111,76C"
     const mathOnlyRe = /^(\d+(?:[.,]\d+)?)\s*(kg|g|l|szt\.?|op\.?)?\s*[x*×]\s*(\d+[.,]\d{2})\s*=?\s*(\d+[.,]\d{2})\s*[A-DG]?$/i;
     // Wzorzec 3: Nazwa + sama cena na końcu
@@ -248,34 +365,56 @@ export function parsePolishReceiptText(rawText, catalog = [], tripBoughtItems = 
       totalPrice = parsePlFloat(m[4]);
       pendingName = '';
       pendingEan = '';
+      pendingQty = '';
     } else if ((m = line.match(auchanHeaderRe))) {
       pendingName = m[1].trim();
       pendingEan = m[2].trim();
+      pendingQty = '';
       continue;
     } else if ((m = line.match(fullQtyRe))) {
       rawName = m[1].replace(/\b\d{8,13}\b/g, '').replace(/\b\d{5,7}[A-DG]?\b/g, '').trim();
       const qNum = parsePlFloat(m[2]);
-      qtyStr = (qNum !== 1 || /[.,]/.test(m[2])) ? (/[.,]/.test(m[2]) ? `${m[2]} kg` : `${m[2]} szt.`) : '';
-      totalPrice = parsePlFloat(m[4]);
+      const unitHint = m[3] || (/[.,]/.test(m[2]) ? 'kg' : 'szt.');
+      qtyStr = (qNum !== 1 || unitHint.toLowerCase() === 'kg') ? `${m[2]} ${unitHint}` : '';
+      totalPrice = parsePlFloat(m[5]);
       pendingName = '';
       pendingEan = '';
+      pendingQty = '';
+    } else if ((m = line.match(nameQtyPendingPriceRe))) {
+      pendingName = m[1].replace(/\b\d{8,13}\b/g, '').replace(/\b\d{5,7}[A-DG]?\b/g, '').trim();
+      pendingEan = lineEan;
+      const qNum = parsePlFloat(m[2]);
+      const unitHint = m[3] || (/[.,]/.test(m[2]) ? 'kg' : 'szt.');
+      pendingQty = (qNum !== 1 || unitHint.toLowerCase() === 'kg') ? `${m[2]} ${unitHint}` : '';
+      continue;
+    } else if (pendingName && (m = line.match(priceOnlyRe))) {
+      rawName = pendingName;
+      ean = pendingEan || lineEan;
+      qtyStr = pendingQty;
+      totalPrice = parsePlFloat(m[1]);
+      pendingName = '';
+      pendingEan = '';
+      pendingQty = '';
     } else if (pendingName && (m = line.match(mathOnlyRe))) {
       rawName = pendingName;
       ean = pendingEan || lineEan;
       const qNum = parsePlFloat(m[1]);
       const unitHint = m[2] || (/[.,]/.test(m[1]) ? 'kg' : 'szt.');
-      qtyStr = (qNum !== 1 || unitHint === 'kg') ? `${m[1]} ${unitHint}` : '';
+      qtyStr = (qNum !== 1 || unitHint.toLowerCase() === 'kg') ? `${m[1]} ${unitHint}` : '';
       totalPrice = parsePlFloat(m[4]);
       pendingName = '';
       pendingEan = '';
+      pendingQty = '';
     } else if ((m = line.match(namePriceRe)) && !/^\d+[.,]\d{2}/.test(m[1].trim())) {
       rawName = m[1].replace(/\b\d{8,13}\b/g, '').replace(/\b\d{5,7}[A-DG]?\b/g, '').trim();
       totalPrice = parsePlFloat(m[2]);
       pendingName = '';
       pendingEan = '';
+      pendingQty = '';
     } else if (line.length >= 3 && /[a-zA-ZąćęłńóśźżĄĆĘŁŃÓŚŹŻ]/.test(line) && !/^\d[\d\s.,:-]+$/.test(line)) {
       pendingName = line;
       pendingEan = lineEan;
+      pendingQty = '';
       continue;
     }
 
@@ -304,7 +443,8 @@ export function parsePolishReceiptText(rawText, catalog = [], tripBoughtItems = 
       baseUnit: norm.baseUnit,
       baseQty: norm.baseQty,
       fromList: matched.fromList,
-      saveAlias: true,
+      needsReview: Boolean(matched.needsReview),
+      saveAlias: !matched.needsReview,
       selected: true
     });
   }
@@ -324,20 +464,28 @@ export async function parseReceiptImageWithGemini(base64Data, mimeType, apiKey, 
   const key = String(apiKey || '').trim();
   if (!key) throw new Error('Wpisz najpierw swój darmowy klucz Gemini API w Ustawieniach (albo użyj zakładki Live Text bez klucza!).');
 
-  const prompt = `Odczytaj wszystkie pozycje zakupowe z tego polskiego paragonu sklepowego.
-Uwzględnij opusty/rabaty (odejmij rabat od ceny produktu powyżej!). Pomiń nagłówki, NIP, podsumowania VAT i płatność kartą.
-Jeśli przy produkcie jest 13-cyfrowy kod kreskowy EAN (np. 590...), podaj go w polu "ean".
+  const listContext = (tripBoughtItems || []).length
+    ? `\nLista produktów, które użytkownik odhaczył podczas tych zakupów (pomoc do trafnego nazwania, ale NIE wymyślaj dopasowania na siłę): ${tripBoughtItems.map(i => i.name).join(', ')}.`
+    : '';
+
+  const prompt = `Odczytaj dokładnie wszystkie pozycje zakupowe z tego polskiego paragonu sklepowego.
+ZASADY:
+1. Odczytaj dokładną kwotę końcową każdej pozycji z prawej kolumny (np. 6.48, 1.80, 10.49) i zweryfikuj, by suma pozycji zgadzała się z "SUMA PLN".
+2. Uwzględnij opusty/rabaty (odejmij rabat od ceny produktu powyżej!). Pomiń nagłówki, NIP, podsumowania VAT i płatność kartą.
+3. W polu "cleanName" podaj RZECZYWISTY GŁÓWNY PRODUKT (np. dla "DILMAH HERBATA AROMATYCZNE CYTRYNY" to jest "Herbata", a NIE "Cytryny"; dla "PARÓWKI Z SZYNKI" to są "Parówki", a NIE "Szynka"; dla "WĄTROBA Z KURCZĄT" to "Wątroba z kurcząt", a dla "ŁOPATKA WIEPRZOWA BEZ KOŚCI" to "Łopatka wieprzowa" — chyba że wyraźnie odpowiada pozycji z listy).
+4. W polu "variant" podaj markę, smak lub rodzaj (np. "Dilmah cytrynowa", "Piątnica pełne 4%", "z szynki Tarczyński").
+5. Jeśli przy produkcie jest 13-cyfrowy kod kreskowy EAN (np. 590...), podaj go w "ean".${listContext}
 Zwróć WYŁĄCZNIE czysty obiekt JSON bez markdown:
 {
-  "total": 123.45,
+  "total": 102.65,
   "items": [
     {
-      "rawName": "nazwa z paragonu",
-      "cleanName": "czytelna polska nazwa produktu np. Masło, Mleko, Makaron, Łosoś",
-      "variant": "marka lub wariant np. Ekstra, 3,2%, Gouda, Tortowa (lub pusty string)",
+      "rawName": "dokładna nazwa z paragonu",
+      "cleanName": "główna nazwa produktu np. Herbata, Mleko, Parówki, Łopatka wieprzowa",
+      "variant": "marka / smak / wariant np. Dilmah cytrynowa, Piątnica pełne 4%",
       "ean": "13-cyfrowy kod EAN jeśli widoczny, inaczej pusty string",
-      "qtyStr": "ilość z jednostką np. 4 szt., 1.722 kg, 200 g, 1 l",
-      "totalPrice": 17.94
+      "qtyStr": "ilość z jednostką np. 1 szt., 1 l, 0.168 kg, 220 g",
+      "totalPrice": 10.49
     }
   ]
 }`;
@@ -455,25 +603,29 @@ Zwróć WYŁĄCZNIE czysty obiekt JSON bez markdown:
   const mapped = rawItems
     .filter(x => x && Number(x.totalPrice) > 0)
     .map((x, idx) => {
-      const m = matchReceiptLineToCatalog(x.rawName || x.cleanName, catalog, tripBoughtItems);
+      const cleanName = String(x.cleanName || '').trim();
+      const rawName = String(x.rawName || cleanName || '').trim();
+      // Użyj cleanName z AI jako głównej wskazówki (zapobiega błędowi "Herbata cytrynowa -> Cytryny"!)
+      const m = matchReceiptLineToCatalog(rawName, catalog, tripBoughtItems, cleanName);
       const totalPrice = Math.round(Number(x.totalPrice) * 100) / 100;
       const qtyStr = String(x.qtyStr || '1 szt.').trim();
-      const norm = computeNormalizedUnitPrice(totalPrice, qtyStr, x.rawName || x.cleanName);
+      const norm = computeNormalizedUnitPrice(totalPrice, qtyStr, rawName);
       return {
         id: `ri-ai-${idx}-${Date.now().toString(36)}`,
-        rawName: String(x.rawName || x.cleanName || '').trim(),
+        rawName,
         ean: String(x.ean || '').replace(/\D/g, ''),
         catalogId: m.catalogId,
-        name: m.catalogId ? m.matchedName : (x.cleanName || m.matchedName),
+        name: m.catalogId ? m.matchedName : (cleanName || m.matchedName),
         category: m.category,
-        variantLabel: String(x.variant || extractVariantLabel(x.rawName || '')).trim(),
+        variantLabel: String(x.variant || extractVariantLabel(rawName)).trim(),
         qtyStr,
         totalPrice,
         unitPrice: norm.unitPrice,
         baseUnit: norm.baseUnit,
         baseQty: norm.baseQty,
         fromList: m.fromList,
-        saveAlias: true,
+        needsReview: Boolean(m.needsReview),
+        saveAlias: !m.needsReview,
         selected: true
       };
     });

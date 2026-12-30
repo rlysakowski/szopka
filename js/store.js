@@ -7,7 +7,7 @@ import { cloudSync } from './cloudSync.js';
 import { parseNaturalProductLine, predictBestStoreId, normalizePl, computeItemUrgencyScore } from './smartEngine.js';
 import { buildReceiptMatchReport, computeNormalizedUnitPrice } from './receiptEngine.js';
 
-export const APP_VERSION = '2.1.1';
+export const APP_VERSION = '2.2.0';
 const STATE_KEY = 'szopka_shared_state_v1';
 const PREFS_KEY = 'szopka_device_prefs_v1';
 
@@ -1223,14 +1223,25 @@ class SzopkaStore {
       }
 
       // Naucz skrót paragonowy w Bazie (np. "MASŁO EKSTRA 200G" -> Masło)
-      if (catalogId && ri.saveAlias && ri.rawName) {
-        const cat = this.getCatalogItem(catalogId);
-        if (cat) {
-          if (!Array.isArray(cat.receiptAliases)) cat.receiptAliases = [];
-          const normRaw = normalizePl(ri.rawName);
-          if (normRaw.length >= 3 && !cat.receiptAliases.some(a => normalizePl(a) === normRaw)) {
-            cat.receiptAliases.push(ri.rawName.trim());
-            cat.updatedAt = now;
+      // i usuń ewentualny wcześniejszy błędny alias z innego produktu!
+      if (ri.rawName) {
+        const normRaw = normalizePl(ri.rawName);
+        if (normRaw.length >= 3) {
+          for (const other of this.state.catalog) {
+            if (other.id === catalogId || !Array.isArray(other.receiptAliases)) continue;
+            const beforeLen = other.receiptAliases.length;
+            other.receiptAliases = other.receiptAliases.filter(a => normalizePl(a) !== normRaw);
+            if (other.receiptAliases.length !== beforeLen) other.updatedAt = now;
+          }
+          if (catalogId && ri.saveAlias) {
+            const cat = this.getCatalogItem(catalogId);
+            if (cat) {
+              if (!Array.isArray(cat.receiptAliases)) cat.receiptAliases = [];
+              if (!cat.receiptAliases.some(a => normalizePl(a) === normRaw)) {
+                cat.receiptAliases.push(ri.rawName.trim());
+                cat.updatedAt = now;
+              }
+            }
           }
         }
       }

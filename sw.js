@@ -1,4 +1,4 @@
-const CACHE_NAME = 'szopka-v10';
+const CACHE_NAME = 'szopka-v11';
 const ASSETS = [
   './',
   './index.html',

@@ -14,6 +14,7 @@ import {
   estimateBasketByStore,
   formatPln
 } from '../receiptEngine.js';
+import { searchCatalog, normalizePl } from '../smartEngine.js';
 import { esc, formatShortDate } from '../ui.js';
 
 // ============================================================================
@@ -35,6 +36,8 @@ export function openReceiptModal(app, historyId, { preloadedBase64 = null, pendi
   let aiStatusText = '';
   let errorMsg = '';
   let autoSavedNotice = false;
+  let editingProductIdx = null;
+  let pickerSearchQuery = '';
 
   // Jeśli wyprawa ma już zapisany paragon, załaduj go; inaczej startowo pusty (lub dla trybu ręcznego pozycje z listy)
   let parsedItems = hist.receipt?.items?.length
@@ -158,27 +161,74 @@ export function openReceiptModal(app, historyId, { preloadedBase64 = null, pendi
       `}
 
       ${parsedItems.length > 0 ? `
+        ${parsedItems.filter(i => i.selected && i.needsReview).length > 0 ? `
+          <div class="banner-tip" style="margin-top:10px;margin-bottom:6px">
+            ⚠️ <strong>${parsedItems.filter(i => i.selected && i.needsReview).length} poz. warto sprawdzić</strong> — kliknij <strong>✏️ Zmień</strong> przy produkcie, jeśli nazwa albo dopasowanie do listy wymaga korekty!
+          </div>
+        ` : ''}
+
         <div style="display:flex;align-items:center;justify-content:space-between;margin:10px 0 6px">
           <span class="xs muted">Pozycje (${validCount}/${parsedItems.length})</span>
           <strong class="small">Suma: ${formatPln(validSum)}</strong>
         </div>
 
-        <div style="max-height:38dvh;overflow-y:auto;margin-bottom:12px">
+        <div style="max-height:42dvh;overflow-y:auto;margin-bottom:12px">
           ${parsedItems.map((it, idx) => {
             const norm = computeNormalizedUnitPrice(it.totalPrice, it.qtyStr, it.rawName || it.name);
+            const isEditingProd = editingProductIdx === idx;
+            const searchHits = isEditingProd && pickerSearchQuery.trim().length >= 2
+              ? searchCatalog(pickerSearchQuery, catalog, 5)
+              : [];
             return `
-              <div class="plan-item-row" style="padding:9px 10px;${!it.selected ? 'opacity:0.45' : ''}">
+              <div class="plan-item-row" style="padding:9px 10px;${!it.selected ? 'opacity:0.45;' : ''}${it.needsReview && it.selected ? 'border-color:var(--warn-border);' : ''}">
                 <div style="display:flex;align-items:flex-start;gap:8px">
                   <button type="button" class="check-circle ${it.selected ? 'checked' : ''}" style="width:24px;height:24px;font-size:0.78rem" data-rc-chk="${idx}">✓</button>
                   <div style="flex:1;min-width:0">
-                    <div style="display:flex;align-items:center;justify-content:space-between;gap:6px">
-                      <strong style="font-size:0.88rem">${esc(it.name)}</strong>
-                      <span class="xs" style="font-weight:800;color:${it.fromList ? 'var(--emerald)' : 'var(--accent-strong)'}">
-                        ${it.fromList ? '✓ z listy' : '🛍️ spoza listy'}
+                    <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap">
+                      <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+                        <strong style="font-size:0.9rem">${esc(it.name)}</strong>
+                        <button type="button" class="btn btn-secondary btn-xs" style="padding:3px 7px;font-size:0.72rem" data-rc-edit-prod="${idx}">
+                          ${isEditingProd ? 'Zwiń' : '✏️ Zmień'}
+                        </button>
+                      </div>
+                      <span class="xs" style="font-weight:800;color:${it.fromList ? 'var(--emerald)' : it.needsReview ? 'var(--warn-text)' : 'var(--accent-strong)'}">
+                        ${it.fromList ? '✓ z listy' : it.needsReview ? '⚠️ Sprawdź' : '🛍️ spoza listy'}
                       </span>
                     </div>
                     ${it.rawName && it.rawName.toLowerCase() !== it.name.toLowerCase()
-                      ? `<div class="xs dim">z paragonu: „${esc(it.rawName)}”</div>` : ''}
+                      ? `<div class="xs dim" style="margin-top:2px">z paragonu: „${esc(it.rawName)}”</div>` : ''}
+
+                    ${isEditingProd ? `
+                      <div class="card-soft" style="margin:8px 0 4px;padding:9px 10px">
+                        ${boughtItems.length > 0 ? `
+                          <div class="xs muted" style="font-weight:700;margin-bottom:5px">Dopasuj do pozycji z tej listy zakupowej:</div>
+                          <div class="pills-row" style="margin-bottom:8px">
+                            ${boughtItems.map((bi, bIdx) => `
+                              <button type="button" class="pill pill-sm ${normalizePl(bi.name) === normalizePl(it.name) ? 'active' : ''}" data-rc-link-list="${idx}|${bIdx}">
+                                ✓ ${esc(bi.name)}
+                              </button>
+                            `).join('')}
+                          </div>
+                        ` : ''}
+                        <div class="xs muted" style="font-weight:700;margin-bottom:4px">Lub wybierz z Bazy / wpisz własną nazwę:</div>
+                        <div style="display:flex;gap:6px">
+                          <input class="input" id="rcProdSearchIn" style="padding:7px 9px;font-size:0.82rem" placeholder="np. Herbata, Mięso mielone..." value="${esc(pickerSearchQuery)}" />
+                          <button type="button" class="btn btn-primary btn-xs" id="rcProdCustomOk" style="flex-shrink:0">Ustaw</button>
+                        </div>
+                        ${searchHits.length > 0 ? `
+                          <div class="pills-row" style="margin-top:6px">
+                            ${searchHits.map(c => `
+                              <button type="button" class="pill pill-sm" data-rc-link-cat="${idx}|${esc(c.id)}">${esc(c.name)}</button>
+                            `).join('')}
+                          </div>
+                        ` : ''}
+                        <label style="display:flex;align-items:center;gap:6px;margin-top:8px;font-size:0.76rem;color:var(--text-muted);cursor:pointer">
+                          <input type="checkbox" data-rc-save-alias="${idx}" ${it.saveAlias ? 'checked' : ''} />
+                          Zapamiętaj skrót z paragonu dla tego produktu na przyszłość
+                        </label>
+                      </div>
+                    ` : ''}
+
                     <div style="display:grid;grid-template-columns:1fr 90px 84px;gap:6px;margin-top:6px">
                       <input class="input" style="padding:6px 8px;font-size:0.8rem" data-rc-var="${idx}" placeholder="Marka / wariant" value="${esc(it.variantLabel || '')}" />
                       <input class="input" style="padding:6px 8px;font-size:0.8rem" data-rc-qty="${idx}" placeholder="Ilość" value="${esc(it.qtyStr || '')}" />
@@ -332,6 +382,90 @@ export function openReceiptModal(app, historyId, { preloadedBase64 = null, pendi
       if (parsedItems[idx]) parsedItems[idx].selected = !parsedItems[idx].selected;
       renderSheet(sheet);
     }));
+
+    // Otwarcie/zamknięcie korekty dopasowania produktu na paragonie
+    sheet.querySelectorAll('[data-rc-edit-prod]').forEach(b => b.addEventListener('click', () => {
+      const idx = Number(b.dataset.rcEditProd);
+      if (editingProductIdx === idx) {
+        editingProductIdx = null;
+        pickerSearchQuery = '';
+      } else {
+        editingProductIdx = idx;
+        pickerSearchQuery = '';
+      }
+      renderSheet(sheet);
+    }));
+
+    sheet.querySelectorAll('[data-rc-link-list]').forEach(b => b.addEventListener('click', () => {
+      const [idxStr, bIdxStr] = b.dataset.rcLinkList.split('|');
+      const idx = Number(idxStr);
+      const bi = boughtItems[Number(bIdxStr)];
+      if (parsedItems[idx] && bi) {
+        parsedItems[idx].name = bi.name;
+        parsedItems[idx].catalogId = bi.catalogId || null;
+        parsedItems[idx].category = bi.category || parsedItems[idx].category;
+        parsedItems[idx].fromList = true;
+        parsedItems[idx].needsReview = false;
+        editingProductIdx = null;
+        pickerSearchQuery = '';
+        sound.playAdd();
+        renderSheet(sheet);
+      }
+    }));
+
+    sheet.querySelectorAll('[data-rc-link-cat]').forEach(b => b.addEventListener('click', () => {
+      const [idxStr, cid] = b.dataset.rcLinkCat.split('|');
+      const idx = Number(idxStr);
+      const c = store.getCatalogItem(cid);
+      if (parsedItems[idx] && c) {
+        parsedItems[idx].name = c.name;
+        parsedItems[idx].catalogId = c.id;
+        parsedItems[idx].category = c.category;
+        parsedItems[idx].fromList = boughtItems.some(bi => bi.catalogId === c.id || normalizePl(bi.name) === normalizePl(c.name));
+        parsedItems[idx].needsReview = false;
+        parsedItems[idx].saveAlias = true;
+        editingProductIdx = null;
+        pickerSearchQuery = '';
+        sound.playAdd();
+        renderSheet(sheet);
+      }
+    }));
+
+    sheet.querySelectorAll('[data-rc-save-alias]').forEach(cb => cb.addEventListener('change', () => {
+      const idx = Number(cb.dataset.rcSaveAlias);
+      if (parsedItems[idx]) parsedItems[idx].saveAlias = cb.checked;
+    }));
+
+    const prodSearchIn = sheet.querySelector('#rcProdSearchIn');
+    if (prodSearchIn) {
+      prodSearchIn.addEventListener('input', () => {
+        pickerSearchQuery = prodSearchIn.value;
+        const pos = prodSearchIn.selectionStart;
+        renderSheet(sheet);
+        const nextIn = sheet.querySelector('#rcProdSearchIn');
+        if (nextIn) { nextIn.focus(); try { nextIn.setSelectionRange(pos, pos); } catch {} }
+      });
+    }
+
+    const customOkBtn = sheet.querySelector('#rcProdCustomOk');
+    if (customOkBtn && editingProductIdx !== null) {
+      customOkBtn.addEventListener('click', () => {
+        const val = (sheet.querySelector('#rcProdSearchIn')?.value || '').trim();
+        if (!val) return;
+        const it = parsedItems[editingProductIdx];
+        if (it) {
+          const exactCat = catalog.find(c => normalizePl(c.name) === normalizePl(val));
+          it.name = exactCat ? exactCat.name : val;
+          it.catalogId = exactCat ? exactCat.id : null;
+          it.fromList = boughtItems.some(bi => (it.catalogId && bi.catalogId === it.catalogId) || normalizePl(bi.name) === normalizePl(it.name));
+          it.needsReview = false;
+          editingProductIdx = null;
+          pickerSearchQuery = '';
+          sound.playAdd();
+          renderSheet(sheet);
+        }
+      });
+    }
 
     sheet.querySelectorAll('[data-rc-var]').forEach(inp => inp.addEventListener('input', () => {
       const idx = Number(inp.dataset.rcVar);
